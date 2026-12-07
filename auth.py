@@ -1,21 +1,20 @@
 """
 auth.py
-Login/signup system supporting login by username OR email, plus a
-"Remember Me" session that expires after 30 days.
-
-Passwords are hashed (never stored as plain text) using Python's built-in
-hashlib with a per-user salt. This is fine for a student project, but note
-it is not a full production-grade auth system (no rate limiting, no
-password reset flow, etc.).
+Login/signup system using MySQL (code_learn database).
+Supports login by username or email, a "Remember Me" session that
+expires after 30 days, and a separate admin password.
 """
 
 import hashlib
 import os
 import binascii
-import json
 from datetime import datetime, timedelta
 
+import mysql.connector
+from db import get_connection
+
 SESSION_DURATION_DAYS = 30
+DEFAULT_ADMIN_PASSWORD = os.getenv("CODELEARN_ADMIN_PASSWORD")
 
 
 def _hash_password(password, salt=None):
@@ -29,143 +28,150 @@ def _hash_password(password, salt=None):
     return binascii.hexlify(salt).decode(), binascii.hexlify(pwd_hash).decode()
 
 
-def _find_username_by_email(data, email):
-    """Looks up a username by matching stored email (case-insensitive)."""
+def _fetch_one(sql, params=()):
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, params)
+        return cur.fetchone()
+    finally:
+        conn.close()
+
+
+def _execute(sql, params=()):
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _find_username_by_email(email):
+    """Looks up a username by email (case-insensitive)."""
     email = email.strip().lower()
-    for uname, udata in data["users"].items():
-        if udata.get("email", "").lower() == email:
-            return uname
-    return None
+    if not email:
+        return None
+    row = _fetch_one("SELECT username FROM users WHERE LOWER(email) = %s", (email,))
+    return row[0] if row else None
 
 
-def create_user(data, username, password, email=""):
-    """
-    Adds a new user to data['users']. Email is optional but, if given,
-    must be unique too (so it can be used to log in later).
-    Returns (success: bool, message: str).
-    """
+def create_user(username, password, email=""):
+    """Adds a new user. Returns (success: bool, message: str)."""
     username = username.strip()
     email = email.strip()
 
     if not username or not password:
         return False, "Username and password cannot be empty."
 
-    if username in data["users"]:
+    if _fetch_one("SELECT 1 FROM users WHERE username = %s", (username,)):
         return False, "This username already exists."
 
-    if email and _find_username_by_email(data, email):
+    if email and _find_username_by_email(email):
         return False, "An account with this email already exists."
 
     salt_hex, hash_hex = _hash_password(password)
-    data["users"][username] = {
-        "salt": salt_hex,
-        "password_hash": hash_hex,
-        "email": email,
-        "completed_lessons": [],
-        "quiz_scores": {},
-        "completed_contest_problems": [],
-        "contest_start_dates": {},
-        "xp": 0,
-        "streak": 0,
-        "last_activity_date": None,
-    }
+    try:
+        # email is UNIQUE, so an empty email must be stored as NULL
+        _execute(
+            "INSERT INTO users (username, email, salt, password_hash, xp, streak, last_activity_date) "
+            "VALUES (%s, %s, %s, %s, 0, 0, NULL)",
+            (username, email or None, salt_hex, hash_hex),
+        )
+    except mysql.connector.IntegrityError:
+        return False, "This username or email already exists."
     return True, "Account created successfully."
 
 
-def verify_login(data, identifier, password):
-    """
-    Logs in with either a username or an email address in `identifier`.
-    Returns (success: bool, message: str, username: str or None).
-    """
+def verify_login(identifier, password):
+    """Login with username or email. Returns (success, message, username or None)."""
     identifier = identifier.strip()
 
-    username = identifier if identifier in data["users"] else _find_username_by_email(data, identifier)
-    if not username:
+    row = _fetch_one(
+        "SELECT username, salt, password_hash FROM users WHERE username = %s",
+        (identifier,),
+    )
+    if not row:
+        found = _find_username_by_email(identifier)
+        if found:
+            row = _fetch_one(
+                "SELECT username, salt, password_hash FROM users WHERE username = %s",
+                (found,),
+            )
+    if not row:
         return False, "No account found with this username or email.", None
 
-    user = data["users"][username]
-    _, hash_hex = _hash_password(password, salt=user["salt"])
-    if hash_hex == user["password_hash"]:
+    username, salt, stored_hash = row
+    _, hash_hex = _hash_password(password, salt=salt)
+    if hash_hex == stored_hash:
         return True, "Login successful.", username
     return False, "Incorrect password.", None
 
 
 # ---------------------------------------------------------------------------
-# "Remember Me" session support — stores only the logged-in username (never
-# the password) plus a timestamp, so the app can auto-login next time it's
-# opened, but only within SESSION_DURATION_DAYS (30 days) of the last login.
+# "Remember Me" session. The app_session table keeps one row (id = 1).
 # ---------------------------------------------------------------------------
 
-SESSION_FILE = os.path.join(os.path.dirname(__file__), "session.json")
-
-
 def save_session(username):
-    """Remembers the logged-in user with today's timestamp."""
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump({
-            "logged_in_user": username,
-            "saved_at": datetime.now().isoformat(),
-        }, f)
+    """Remembers the logged-in user with the current time."""
+    _execute(
+        "REPLACE INTO app_session (id, logged_in_user, saved_at) VALUES (1, %s, %s)",
+        (username, datetime.now()),
+    )
 
 
 def load_session():
-    """
-    Returns the remembered username if a session exists AND is less than
-    30 days old. Otherwise returns None (and clears an expired session).
-    """
-    if not os.path.exists(SESSION_FILE):
-        return None
+    """Returns the remembered username if the session is under 30 days old."""
     try:
-        with open(SESSION_FILE, "r", encoding="utf-8") as f:
-            session = json.load(f)
-
-        saved_at = datetime.fromisoformat(session["saved_at"])
-        if datetime.now() - saved_at > timedelta(days=SESSION_DURATION_DAYS):
-            clear_session()
-            return None
-
-        return session.get("logged_in_user")
-    except (json.JSONDecodeError, OSError, KeyError, ValueError):
+        row = _fetch_one("SELECT logged_in_user, saved_at FROM app_session WHERE id = 1")
+    except mysql.connector.Error:
         return None
+    if not row:
+        return None
+
+    username, saved_at = row
+    if datetime.now() - saved_at > timedelta(days=SESSION_DURATION_DAYS):
+        clear_session()
+        return None
+    return username
 
 
 def clear_session():
     """Forgets the remembered user (called on logout)."""
-    if os.path.exists(SESSION_FILE):
-        os.remove(SESSION_FILE)
+    _execute("DELETE FROM app_session WHERE id = 1")
 
 
 # ---------------------------------------------------------------------------
-# Admin authentication — a SEPARATE password (not tied to any student
-# account) that unlocks the Student Management panel. The password hash is
-# stored in admin_config.json (created automatically on first run with the
-# default password "admin123"). Change it ASAP via set_admin_password().
+# Admin password. The admin_config table keeps one row (id = 1).
 # ---------------------------------------------------------------------------
-
-ADMIN_CONFIG_FILE = os.path.join(os.path.dirname(__file__), "admin_config.json")
-DEFAULT_ADMIN_PASSWORD = "admin123"
-
 
 def _ensure_admin_config():
-    """Creates admin_config.json with the default admin password the first
-    time the app runs, if it doesn't already exist."""
-    if not os.path.exists(ADMIN_CONFIG_FILE):
-        salt_hex, hash_hex = _hash_password(DEFAULT_ADMIN_PASSWORD)
-        with open(ADMIN_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump({"salt": salt_hex, "password_hash": hash_hex}, f)
+    """Creates the admin password row if it does not exist."""
+    if not _fetch_one("SELECT 1 FROM admin_config WHERE id = 1"):
+        if not DEFAULT_ADMIN_PASSWORD:
+            raise RuntimeError(
+                "Please set the CODELEARN_ADMIN_PASSWORD environment variable."
+            )
 
+        salt_hex, hash_hex = _hash_password(DEFAULT_ADMIN_PASSWORD)
+        _execute(
+            "INSERT INTO admin_config (id, salt, password_hash) VALUES (1, %s, %s)",
+            (salt_hex, hash_hex),
+        )
 
 def verify_admin_password(password):
-    """Returns True if the given password matches the stored admin password."""
+    """Returns True if the password matches the stored admin password."""
     _ensure_admin_config()
-    with open(ADMIN_CONFIG_FILE, "r", encoding="utf-8") as f:
-        config = json.load(f)
-    _, hash_hex = _hash_password(password, salt=config["salt"])
-    return hash_hex == config["password_hash"]
+    salt, stored_hash = _fetch_one("SELECT salt, password_hash FROM admin_config WHERE id = 1")
+    _, hash_hex = _hash_password(password, salt=salt)
+    return hash_hex == stored_hash
 
 
 def set_admin_password(new_password):
     """Changes the admin password."""
     salt_hex, hash_hex = _hash_password(new_password)
-    with open(ADMIN_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump({"salt": salt_hex, "password_hash": hash_hex}, f)
+    _execute(
+        "REPLACE INTO admin_config (id, salt, password_hash) VALUES (1, %s, %s)",
+        (salt_hex, hash_hex),
+    )

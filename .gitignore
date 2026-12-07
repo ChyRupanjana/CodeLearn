@@ -1,4 +1,17 @@
-.venv/
-.idea/
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Virtual environment
+.venv/
+venv/
+
+# IDE
+.idea/
+
+# Local session and secrets
+session.json
+.env
+
+# Temporary files
+*.log
