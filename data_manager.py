@@ -250,6 +250,61 @@ def record_quiz_score(data, username, quiz_id, correct, xp_reward=10):
     return get_user(data, username)
 
 
+# ---------------------------------------------------------------------------
+# Quiz sittings. One row in quiz_session per time a student opens a quiz.
+# The admin views (v_module_progress, v_student_overview) read this table to
+# show whether a student finished the whole quiz in one sitting.
+# These three functions never stop the quiz if the database call fails.
+# ---------------------------------------------------------------------------
+
+def start_quiz_session(username, module, total_questions):
+    """Called when a student opens a quiz. Returns the new session_id (or None)."""
+    if not total_questions:
+        return None
+    try:
+        return _execute(
+            "INSERT INTO quiz_session (username, module_id, started_at, total_questions) "
+            "VALUES (%s, %s, %s, %s)",
+            (username, module, datetime.now(), total_questions),
+        )
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def update_quiz_session(session_id, answered, correct):
+    """Called after every submitted answer with the running totals of this sitting."""
+    if session_id is None:
+        return
+    try:
+        _execute(
+            "UPDATE quiz_session SET answered_questions = %s, correct_answers = %s "
+            "WHERE session_id = %s",
+            (answered, correct, session_id),
+        )
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
+def finish_quiz_session(session_id):
+    """Called when the student presses Finish on the last question. The sitting
+    counts as completed only if every question was answered."""
+    if session_id is None:
+        return
+    try:
+        _execute(
+            "UPDATE quiz_session SET finished_at = %s, "
+            "is_completed = IF(answered_questions >= total_questions, 1, 0) "
+            "WHERE session_id = %s",
+            (datetime.now(), session_id),
+        )
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
 def get_level(xp):
     """Simple level formula: every 100 XP is one level."""
     return xp // 100 + 1
@@ -628,7 +683,8 @@ def get_all_students_summary(data, contests):
     return summaries
 
 
-_PROGRESS_TABLES = ["submission", "user_problem", "user_contest", "user_quiz", "user_lesson"]
+_PROGRESS_TABLES = ["submission", "user_problem", "user_contest", "user_quiz",
+                    "quiz_session", "user_lesson"]
 
 
 def delete_student(data, username):

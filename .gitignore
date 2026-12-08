@@ -15,3 +15,5 @@ session.json
 
 # Temporary files
 *.log
+# Local database dump
+code_learn.sql

@@ -18,6 +18,10 @@ pill in the top-right corner of every screen. Lesson/quiz content (loaded
 from the database) also switches with it.
 """
 
+import os
+import queue
+import socket
+import sys
 import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
@@ -298,6 +302,52 @@ def tr(app, key, **kwargs):
     return text.format(**kwargs) if kwargs else text
 
 
+LINK_PREFIX = "codelearn://"
+
+
+def parse_app_link(url):
+    """Turns a link such as codelearn://lesson/5 into ("lesson", "5").
+    Returns None if it is not a CodeLearn link. Supported links:
+        codelearn://home
+        codelearn://module/<python|c|cpp>      lesson list of a module
+        codelearn://lesson/<lesson_id>
+        codelearn://quiz/<python|c|cpp>        quiz of a module
+        codelearn://contest/<contest_id>
+        codelearn://problem/<problem_id>
+    """
+    if not url or not url.lower().startswith(LINK_PREFIX):
+        return None
+    rest = url[len(LINK_PREFIX):].strip().strip("/")
+    kind, _, value = rest.partition("/")
+    kind = kind.lower()
+    if kind not in ("home", "module", "lesson", "quiz", "contest", "problem"):
+        return None
+    return kind, value.strip("/")
+
+
+# ---------------------------------------------------------------------------
+# One app window only. When a codelearn:// link is clicked while the app is
+# already open, the new process sends the link to the open app over a local
+# socket (127.0.0.1 only) and quits. The open app then jumps to that screen.
+# ---------------------------------------------------------------------------
+
+LINK_PORT = 47321
+LINK_REPLY = b"CODELEARN-OK"
+
+
+def send_link_to_running_app(link):
+    """Returns True if an already running CodeLearn took the link."""
+    if not link:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", LINK_PORT), timeout=1.0) as s:
+            s.sendall(link.encode("utf-8") + b"\n")
+            s.settimeout(1.5)
+            return s.recv(64).startswith(LINK_REPLY)
+    except OSError:
+        return False
+
+
 class LanguageToggle(tk.Frame):
     """Reusable 'Eng | বাংলা' pill switcher for the top-right corner of a screen.
     Clicking a side switches app.language and calls on_change() so the current
@@ -370,14 +420,142 @@ class CodeLearnApp(tk.Tk):
         container.grid_rowconfigure(0, weight=1)
         container.grid_columnconfigure(0, weight=1)
 
+        # A codelearn:// link given on the command line (clicked in the
+        # database or anywhere else). It is opened once the user is logged in.
+        self.pending_link = None
+        if len(sys.argv) > 1:
+            self.pending_link = parse_app_link(sys.argv[1])
+
         # Auto-login: if a "Remember Me" session was saved last time, skip
         # the login screen and go straight into the app for that user.
         remembered_user = auth.load_session()
         if remembered_user and dm.user_exists(remembered_user):
             self.current_user = remembered_user
             self.show_frame("HomeScreen")
+            self.after(300, self.open_pending_link)
         else:
             self.show_frame("LoginScreen")
+
+    def start_link_server(self):
+        """Listens on the local port so later link clicks reuse this window.
+        If the port is busy (another copy already listens), this copy simply
+        runs without the listener."""
+        self._link_queue = queue.Queue()
+        try:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", LINK_PORT))
+            server.listen(5)
+        except OSError:
+            return
+
+        def accept_loop():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    try:
+                        conn.settimeout(1.0)
+                        data = conn.recv(2048).decode("utf-8", "ignore").strip()
+                        conn.sendall(LINK_REPLY)
+                        self._link_queue.put(data)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=accept_loop, daemon=True).start()
+        self.after(200, self._poll_link_queue)
+
+    def _poll_link_queue(self):
+        """Runs in the Tk thread: handles links sent by other launches."""
+        try:
+            while True:
+                url = self._link_queue.get_nowait()
+                self._bring_to_front()
+                parsed = parse_app_link(url)
+                if parsed:
+                    self.pending_link = parsed
+                    self.open_pending_link()
+        except queue.Empty:
+            pass
+        self.after(200, self._poll_link_queue)
+
+    def _bring_to_front(self):
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.after(300, lambda: self.attributes("-topmost", False))
+        self.focus_force()
+
+    def open_pending_link(self):
+        """Jumps to the screen named by the codelearn:// link, if there is one."""
+        if not self.pending_link or not self.current_user:
+            return
+        kind, value = self.pending_link
+        self.pending_link = None
+        try:
+            self._open_link(kind, value)
+        except Exception as e:
+            messagebox.showwarning("Link", f"Could not open this link.\n{e}")
+
+    def _open_link(self, kind, value):
+        self.refresh_data()
+        self.contests = dm.load_contests()
+
+        if kind == "home":
+            self.show_frame("HomeScreen")
+            return
+
+        if kind in ("module", "quiz"):
+            if value not in ("python", "c", "cpp"):
+                messagebox.showwarning("Link", f"Unknown module: {value}")
+                return
+            self.current_module = value
+            self.frames["LessonListScreen"].on_show()
+            if kind == "module":
+                self.show_frame("LessonListScreen")
+            else:
+                self.frames["QuizScreen"].load_quiz(value)
+                self.show_frame("QuizScreen")
+            return
+
+        if kind == "lesson":
+            lesson = dm.get_lesson_by_id(self.data, int(value)) if value.isdigit() else None
+            if not lesson:
+                messagebox.showwarning("Link", f"Lesson {value} was not found.")
+                return
+            self.current_module = lesson["module"]
+            self.frames["LessonListScreen"].on_show()
+            self.frames["LessonDetailScreen"].load_lesson(lesson["id"])
+            self.show_frame("LessonDetailScreen")
+            return
+
+        # contest / problem
+        contest, problem = None, None
+        if kind == "contest":
+            contest = dm.get_contest_by_id(self.contests, value)
+        else:
+            for c in self.contests:
+                p = dm.get_problem_by_id(c, value)
+                if p:
+                    contest, problem = c, p
+                    break
+        if not contest:
+            messagebox.showwarning("Link", f"{kind.capitalize()} {value} was not found.")
+            return
+
+        self.current_module = contest["module"]
+        contest_list = self.frames["ContestListScreen"]
+        contest_list.on_show()
+        if not dm.is_contest_unlocked(self.data, self.current_user, contest):
+            need = contest["unlock_after_lessons"]
+            messagebox.showinfo("Contest locked",
+                                f"Complete {need} lessons of this module to unlock this contest.")
+            self.show_frame("ContestListScreen")
+            return
+        contest_list.open_contest(contest)
+        if problem:
+            self.frames["ContestScreen"].open_problem(problem)
 
     def show_frame(self, name):
         frame = self.frames[name]
@@ -562,6 +740,7 @@ class LoginScreen(tk.Frame):
             else:
                 auth.clear_session()
             self.app.show_frame("HomeScreen")
+            self.app.open_pending_link()
         else:
             self.message_label.config(text=msg, fg="#e74c3c")
 
@@ -1047,6 +1226,8 @@ class QuizScreen(tk.Frame):
         self.quiz_list = dm.get_quizzes_by_module(self.app.data, module)
         self.current_index = 0
         self.session_answers = {}
+        # Start a new quiz "sitting" in the database (table quiz_session)
+        self.quiz_session_id = dm.start_quiz_session(self.app.current_user, module, len(self.quiz_list))
         self.render_question()
 
     def quit_quiz(self):
@@ -1118,6 +1299,11 @@ class QuizScreen(tk.Frame):
                 return
 
         self.session_answers[quiz["id"]] = {"selected": chosen, "submitted": True, "correct": correct}
+        dm.update_quiz_session(
+            getattr(self, "quiz_session_id", None),
+            sum(1 for x in self.session_answers.values() if x["submitted"]),
+            sum(1 for x in self.session_answers.values() if x["submitted"] and x["correct"]),
+        )
         self._show_feedback(quiz, correct)
 
     def _show_feedback(self, quiz, correct):
@@ -1140,6 +1326,7 @@ class QuizScreen(tk.Frame):
             self.current_index += 1
             self.render_question()
         else:
+            dm.finish_quiz_session(getattr(self, "quiz_session_id", None))
             messagebox.showinfo(tr(self.app, "quiz_finished_title"), tr(self.app, "quiz_finished_msg"))
 
 
@@ -2562,5 +2749,10 @@ class AddContentScreen(tk.Frame):
 
 
 if __name__ == "__main__":
+    # A link click starts the app from another folder, so work from our own.
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    if len(sys.argv) > 1 and send_link_to_running_app(sys.argv[1]):
+        sys.exit(0)  # the open window took the link, no second window
     app = CodeLearnApp()
+    app.start_link_server()
     app.mainloop()
