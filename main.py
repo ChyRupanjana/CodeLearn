@@ -310,6 +310,15 @@ def tr(app, key, **kwargs):
     return text.format(**kwargs) if kwargs else text
 
 
+_BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+
+
+def num(app, value):
+    """A number as text. In Bangla mode the digits are written as ০১২৩৪৫৬৭৮৯."""
+    text = str(value)
+    return text.translate(_BN_DIGITS) if app.language == "bn" else text
+
+
 LINK_PREFIX = "codelearn://"
 
 
@@ -1018,17 +1027,19 @@ class LessonListScreen(tk.Frame):
         total = len(lessons)
         done = sum(1 for l in lessons if l["completed"])
         if total and done >= total:
-            self.progress_label.config(text=tr(self.app, "progress_all_done", total=total))
+            self.progress_label.config(
+                text=tr(self.app, "progress_all_done", total=num(self.app, total)))
         else:
             self.progress_label.config(
-                text=tr(self.app, "progress_text", done=done, total=total, left=total - done))
+                text=tr(self.app, "progress_text", done=num(self.app, done),
+                        total=num(self.app, total), left=num(self.app, total - done)))
 
         for widget in self.suggest_frame.winfo_children():
             widget.destroy()
         for number, lesson in enumerate(getattr(self, "all_lessons", [])[:5], start=1):
             title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
             mark = "✅" if lesson["completed"] else "⬜"
-            tk.Button(self.suggest_frame, text=f"{lesson['number']}.   {mark}   {title}", anchor="w",
+            tk.Button(self.suggest_frame, text=f"{num(self.app, lesson['number'])}.   {mark}   {title}", anchor="w",
                       justify="left", font=("Helvetica", 12), bg="#fff3e0",
                       activebackground="#ffe0b2", relief="flat", bd=0, cursor="hand2",
                       padx=10, pady=4,
@@ -1069,7 +1080,7 @@ class LessonListScreen(tk.Frame):
                     and query not in lesson["title_bn"].lower():
                 continue
             mark = "✅ " if lesson["completed"] else "⬜ "
-            self.listbox.insert(tk.END, f"{lesson['number']}.  {mark}{title}")
+            self.listbox.insert(tk.END, f"{num(self.app, lesson['number'])}.  {mark}{title}")
             self.lesson_ids.append(lesson["id"])
 
         if query and not self.lesson_ids:
