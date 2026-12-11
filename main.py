@@ -20,9 +20,11 @@ from the database) also switches with it.
 
 import os
 import queue
+import re
 import socket
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox
 import threading
 
@@ -36,7 +38,7 @@ BG_COLOR = "#f5f6fa"
 ACCENT_COLOR = "#2c3e50"
 BTN_COLOR = "#2980b9"
 
-LANGUAGES = ["python", "c", "cpp", "java"]
+LANGUAGES = ["python", "c", "cpp"]
 
 DEFAULT_SNIPPETS = {
     "python": 'print("Hello, World!")',
@@ -82,6 +84,8 @@ TEXTS = {
     # Shared
     "back_btn": {"en": "← Back", "bn": "← ফিরে যাও"},
     "output_label": {"en": "Output:", "bn": "আউটপুট:"},
+    "playground_input_label": {"en": "Input (what your program reads):", "bn": "ইনপুট (প্রোগ্রাম যা পড়বে):"},
+    "output_cut_msg": {"en": "\n... (output was too long, the rest is cut)", "bn": "\n... (আউটপুট অনেক বড়, বাকিটা কাটা হয়েছে)"},
     "run_code_btn": {"en": "▶ Run Code", "bn": "▶ কোড চালাও"},
 
     # ModuleSelectScreen
@@ -1539,9 +1543,297 @@ class CertificateScreen(tk.Frame):
         messagebox.showinfo(tr(app, "cert_generated_title"), tr(app, "cert_generated_msg", path=path))
 
 
+# ---------------------------------------------------------------------------
+# Small code editor behaviour for a tk.Text: colours (comments, strings,
+# keywords...), 4-space indentation, auto-indent, and auto-closing brackets
+# and quotes. Used by the Code Playground.
+# ---------------------------------------------------------------------------
+
+INDENT = "    "
+BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+QUOTE_CHARS = ('"', "'")
+PAIRS = {**BRACKET_PAIRS, '"': '"', "'": "'"}
+
+_PY_KEYWORDS = frozenset(
+    "False None True and as assert async await break class continue def del elif else except "
+    "finally for from global if import in is lambda nonlocal not or pass raise return try while "
+    "with yield".split())
+_PY_BUILTINS = frozenset(
+    "print input len range int str float bool list dict set tuple open abs sum min max sorted "
+    "enumerate zip map filter type isinstance round".split())
+_C_KEYWORDS = frozenset(
+    "auto break case char const continue default do double else enum extern float for goto if "
+    "inline int long register return short signed sizeof static struct switch typedef union "
+    "unsigned void volatile while".split())
+_CPP_KEYWORDS = _C_KEYWORDS | frozenset(
+    "bool catch class delete explicit false friend namespace new operator private protected "
+    "public template this throw true try typename using virtual nullptr".split())
+_C_BUILTINS = frozenset("printf scanf puts getchar putchar malloc free strlen strcpy strcmp main".split())
+_CPP_BUILTINS = _C_BUILTINS | frozenset(
+    "cout cin endl string vector map set pair sort swap size push_back".split())
+_WORDS = {
+    "python": (_PY_KEYWORDS, _PY_BUILTINS),
+    "c": (_C_KEYWORDS, _C_BUILTINS),
+    "cpp": (_CPP_KEYWORDS, _CPP_BUILTINS),
+}
+
+_DQ3 = '"' * 3
+_SQ3 = "'" * 3
+_PY_TOKEN = re.compile(
+    r"(?P<comment>\#[^\n]*)|(?P<string>(?:[rRbBfFuU]{1,2})?(?:"
+    + _DQ3 + r"[\s\S]*?(?:" + _DQ3 + r"|\Z)|"
+    + _SQ3 + r"[\s\S]*?(?:" + _SQ3 + r"|\Z)|"
+    + r'"(?:\\.|[^"\\\n])*(?:"|(?=\n)|\Z)|'
+    + r"'(?:\\.|[^'\\\n])*(?:'|(?=\n)|\Z)"
+    + r"))")
+_C_TOKEN = re.compile(
+    r"(?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"
+    r'|(?P<string>"(?:\\.|[^"\\\n])*(?:"|(?=\n)|\Z)'
+    r"|'(?:\\.|[^'\\\n])*(?:'|(?=\n)|\Z))"
+    r"|(?P<preproc>^[ \t]*\#[ \t]*\w+(?:[ \t]*<[^>\n]*>)?)",
+    re.M)
+_WORD = re.compile(r"0[xX][0-9a-fA-F]+|[A-Za-z_]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+_TAG_STYLES = [   # later = stronger, so a comment always wins
+    ("keyword", {"foreground": "#ff79c6"}),
+    ("builtin", {"foreground": "#8be9fd"}),
+    ("number", {"foreground": "#bd93f9"}),
+    ("preproc", {"foreground": "#ffb86c"}),
+    ("string", {"foreground": "#f1fa8c"}),
+    ("comment", {"foreground": "#6fbf73"}),
+]
+
+
+class CodeEditor:
+    """Gives a tk.Text the feel of a small code editor.
+
+    get_language is a function that returns "python", "c" or "cpp".
+    """
+
+    def __init__(self, text, get_language):
+        self.text = text
+        self.get_language = get_language
+        self._job = None
+        for name, style in _TAG_STYLES:
+            text.tag_configure(name, **style)
+        text.tag_configure("comment", font=self._italic_font())
+        text.bind("<KeyPress>", self.on_key)
+        text.bind("<Return>", self.on_return)
+        text.bind("<Tab>", self.on_tab)
+        text.bind("<BackSpace>", self.on_backspace)
+        for seq in ("<Shift-Tab>", "<ISO_Left_Tab>"):
+            try:
+                text.bind(seq, self.on_shift_tab)
+            except tk.TclError:
+                pass
+        text.bind("<<Modified>>", self._on_modified)
+
+    def _italic_font(self):
+        base = tkfont.Font(font=self.text.cget("font"))
+        base.configure(slant="italic")
+        self._comment_font = base    # keep a reference so it is not garbage collected
+        return base
+
+    # ---------------------------------------------------------- colours
+    def _on_modified(self, event=None):
+        if self.text.edit_modified():
+            self.schedule_highlight()
+            self.text.edit_modified(False)
+
+    def schedule_highlight(self):
+        if self._job is not None:
+            self.text.after_cancel(self._job)
+        self._job = self.text.after(40, self.refresh)
+
+    def refresh(self):
+        """Colours the whole text again."""
+        self._job = None
+        text = self.text
+        for name, _ in _TAG_STYLES:
+            text.tag_remove(name, "1.0", "end")
+        code = text.get("1.0", "end-1c")
+        lang = self.get_language()
+        pattern = _PY_TOKEN if lang == "python" else _C_TOKEN
+        spans = [(mt.start(), mt.end(), mt.lastgroup) for mt in pattern.finditer(code)]
+
+        keywords, builtins = _WORDS.get(lang, _WORDS["python"])
+        position = 0
+        for start, end, _tag in spans + [(len(code), len(code), None)]:
+            for word in _WORD.finditer(code, position, start):
+                token = word.group()
+                if token in keywords:
+                    tag = "keyword"
+                elif token in builtins:
+                    tag = "builtin"
+                elif token[0].isdigit():
+                    tag = "number"
+                else:
+                    continue
+                text.tag_add(tag, f"1.0+{word.start()}c", f"1.0+{word.end()}c")
+            position = end
+        for start, end, tag in spans:
+            text.tag_add(tag, f"1.0+{start}c", f"1.0+{end}c")
+
+    # ----------------------------------------------------------- helpers
+    def _before(self):
+        return self.text.get("insert linestart", "insert")
+
+    def _prev(self):
+        return self.text.get("insert-1c", "insert")
+
+    def _next(self):
+        return self.text.get("insert", "insert+1c")
+
+    def _has_selection(self):
+        return bool(self.text.tag_ranges("sel"))
+
+    @staticmethod
+    def _plain_ctrl(event):
+        """True for Ctrl+key (shortcuts), but not for AltGr which also sets Ctrl."""
+        return bool(event.state & 0x4) and not (event.state & (0x8 | 0x80 | 0x20000))
+
+    # --------------------------------------------------------- key events
+    def on_key(self, event):
+        ch = event.char
+        if not ch or len(ch) != 1 or ch < " " or self._plain_ctrl(event):
+            return None
+        text = self.text
+
+        if ch in PAIRS:
+            closer = PAIRS[ch]
+            if self._has_selection():                      # wrap the selection
+                text.mark_set("wrap_first", text.index("sel.first"))
+                text.mark_set("wrap_last", text.index("sel.last"))
+                text.mark_gravity("wrap_first", "left")
+                text.mark_gravity("wrap_last", "left")
+                text.insert("wrap_last", closer)
+                text.insert("wrap_first", ch)
+                text.tag_remove("sel", "1.0", "end")
+                text.mark_set("insert", "wrap_last+1c")
+                text.mark_unset("wrap_first", "wrap_last")
+                return "break"
+            nxt = self._next()
+            if ch in QUOTE_CHARS:
+                prv = self._prev()
+                if nxt == ch:                              # typed the closing quote: step over it
+                    text.mark_set("insert", "insert+1c")
+                    return "break"
+                if prv.isalnum() or prv == "_" or prv == ch or prv == "\\":
+                    return None                            # don't, it's, triple quotes
+            if nxt and not (nxt.isspace() or nxt in ")]},;:"):
+                return None                                # next to a word: only the opener
+            text.insert("insert", ch + closer)
+            text.mark_set("insert", "insert-1c")
+            return "break"
+
+        if ch in BRACKET_PAIRS.values():
+            if self._next() == ch:                         # typed the closer that is already there
+                text.mark_set("insert", "insert+1c")
+                return "break"
+            if ch == "}" and self.get_language() != "python":
+                before = self._before()
+                after = text.get("insert", "insert lineend")
+                if before and not before.strip() and not after.strip():
+                    # '}' on an empty indented line. If the editor already put a '}' on the
+                    # next line, just move onto it instead of typing a second one.
+                    next_line = int(text.index("insert").split(".")[0]) + 1
+                    next_text = text.get(f"{next_line}.0", f"{next_line}.end")
+                    next_indent = len(next_text) - len(next_text.lstrip())
+                    if next_text.strip().startswith("}") and next_indent == max(len(before) - 4, 0):
+                        text.delete("insert linestart", f"{next_line}.0")
+                        text.mark_set("insert", f"insert linestart+{next_indent + 1}c")
+                        return "break"
+                    text.delete(f"insert-{len(before) % 4 or 4}c", "insert")   # one level left
+            return None
+        return None
+
+    def on_return(self, event):
+        text = self.text
+        if self._has_selection():
+            text.delete("sel.first", "sel.last")
+        before = self._before()
+        indent = before[: len(before) - len(before.lstrip(" \t"))].replace("\t", INDENT)
+        code = before.rstrip()
+        prv, nxt = self._prev(), self._next()
+        lang = self.get_language()
+
+        extra = ""
+        if lang == "python":
+            if code.endswith(":"):
+                extra = INDENT
+            elif re.match(r"\s*(return|pass|break|continue|raise)\b", code) and len(indent) >= 4:
+                indent = indent[:-4]            # this block is finished, go one level back
+        elif code.endswith("{"):
+            extra = INDENT
+
+        if prv in BRACKET_PAIRS and nxt == BRACKET_PAIRS[prv]:
+            text.insert("insert", "\n" + indent + INDENT + "\n" + indent)
+            text.mark_set("insert", "insert-1l lineend")
+        else:
+            text.insert("insert", "\n" + indent + extra)
+        text.see("insert")
+        return "break"
+
+    def on_tab(self, event):
+        text = self.text
+        if self._has_selection():
+            self._shift_lines(+1)
+        else:
+            column = int(text.index("insert").split(".")[1])
+            text.insert("insert", " " * (4 - column % 4))
+        return "break"
+
+    def on_shift_tab(self, event):
+        self._shift_lines(-1)
+        return "break"
+
+    def _shift_lines(self, direction):
+        """Indent (+1) or un-indent (-1) the selected lines, or the current line."""
+        text = self.text
+        if self._has_selection():
+            first = int(text.index("sel.first").split(".")[0])
+            last_index = text.index("sel.last")
+            last = int(last_index.split(".")[0])
+            if last_index.endswith(".0") and last > first:
+                last -= 1
+        else:
+            first = last = int(text.index("insert").split(".")[0])
+        for line in range(first, last + 1):
+            start = f"{line}.0"
+            if direction > 0:
+                if text.get(start, f"{line}.end").strip():
+                    text.insert(start, INDENT)
+            else:
+                lead = text.get(start, f"{line}.end")
+                spaces = len(lead) - len(lead.lstrip(" "))
+                if spaces:
+                    text.delete(start, f"{line}.{min(4, spaces)}")
+                elif lead.startswith("\t"):
+                    text.delete(start, f"{line}.1")
+        if self._has_selection() or last > first:
+            text.tag_remove("sel", "1.0", "end")
+            text.tag_add("sel", f"{first}.0", f"{last}.end")
+
+    def on_backspace(self, event):
+        text = self.text
+        if self._has_selection() or self._plain_ctrl(event):
+            return None
+        prv, nxt = self._prev(), self._next()
+        if prv and nxt and PAIRS.get(prv) == nxt:          # between () [] {} "" '' : remove both
+            text.delete("insert-1c", "insert+1c")
+            return "break"
+        before = self._before()
+        if before and not before.strip(" "):               # inside the indent: step back 4 spaces
+            text.delete(f"insert-{len(before) % 4 or 4}c", "insert")
+            return "break"
+        return None
+
+
 class PlaygroundScreen(tk.Frame):
     """Free-form code editor: pick ANY supported language and write ANY code,
-    not tied to a specific lesson."""
+    not tied to a specific lesson. Has an input box (stdin) like an online judge."""
+
+    MAX_OUTPUT_CHARS = 20000
 
     def __init__(self, parent, app):
         super().__init__(parent, bg=BG_COLOR)
@@ -1569,10 +1861,22 @@ class PlaygroundScreen(tk.Frame):
         self.language_dropdown.pack(side="left", padx=10)
         self.language_dropdown.bind("<<ComboboxSelected>>", self.on_language_change)
 
-        self.code_box = tk.Text(self, height=14, font=("Consolas", 12), bg="#2d2d2d", fg="#f8f8f2",
-                                 insertbackground="white")
-        self.code_box.pack(fill="both", expand=True, padx=20, pady=(10, 10))
-        self.code_box.insert(tk.END, DEFAULT_SNIPPETS["python"])
+        code_frame = tk.Frame(self, bg=BG_COLOR)
+        code_frame.pack(fill="both", expand=True, padx=20, pady=(10, 10))
+        code_frame.grid_rowconfigure(0, weight=1)
+        code_frame.grid_columnconfigure(0, weight=1)
+        code_font = tkfont.Font(family="Consolas", size=12)
+        self.code_box = tk.Text(code_frame, height=14, font=code_font, bg="#2d2d2d", fg="#f8f8f2",
+                                 insertbackground="white", undo=True, wrap="none",
+                                 tabs=(code_font.measure(" ") * 4,),
+                                 selectbackground="#44475a", inactiveselectbackground="#44475a")
+        self.code_box.grid(row=0, column=0, sticky="nsew")
+        y_scroll = ttk.Scrollbar(code_frame, orient="vertical", command=self.code_box.yview)
+        x_scroll = ttk.Scrollbar(code_frame, orient="horizontal", command=self.code_box.xview)
+        self.code_box.config(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        self.editor = CodeEditor(self.code_box, self.language_var.get)
 
         btn_frame = tk.Frame(self, bg=BG_COLOR)
         btn_frame.pack(fill="x", padx=20)
@@ -1583,14 +1887,28 @@ class PlaygroundScreen(tk.Frame):
         self.reset_btn = tk.Button(btn_frame, command=self.reset_code, font=("Helvetica", 11))
         self.reset_btn.pack(side="left", padx=10)
 
-        self.output_title_label = tk.Label(self, font=("Helvetica", 11, "bold"), bg=BG_COLOR,
-                                            fg=ACCENT_COLOR)
-        self.output_title_label.pack(anchor="w", padx=20, pady=(10, 0))
+        # Input (stdin) on the left, output on the right, like an online judge
+        io_frame = tk.Frame(self, bg=BG_COLOR)
+        io_frame.pack(fill="both", expand=True, padx=20, pady=(10, 15))
+        io_frame.grid_columnconfigure(0, weight=1, uniform="io")
+        io_frame.grid_columnconfigure(1, weight=1, uniform="io")
+        io_frame.grid_rowconfigure(1, weight=1)
 
-        self.output_box = tk.Text(self, height=7, font=("Consolas", 11), bg="#1e1e1e", fg="#00ff88")
-        self.output_box.pack(fill="both", expand=True, padx=20, pady=(5, 15))
+        self.input_title_label = tk.Label(io_frame, font=("Helvetica", 11, "bold"),
+                                           bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.input_title_label.grid(row=0, column=0, sticky="w")
+        self.output_title_label = tk.Label(io_frame, font=("Helvetica", 11, "bold"),
+                                            bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.output_title_label.grid(row=0, column=1, sticky="w", padx=(10, 0))
+
+        self.input_box = tk.Text(io_frame, height=7, font=("Consolas", 11), bg="#2d2d2d",
+                                  fg="#f8f8f2", insertbackground="white", undo=True)
+        self.input_box.grid(row=1, column=0, sticky="nsew", pady=(5, 0))
+        self.output_box = tk.Text(io_frame, height=7, font=("Consolas", 11), bg="#1e1e1e", fg="#00ff88")
+        self.output_box.grid(row=1, column=1, sticky="nsew", pady=(5, 0), padx=(10, 0))
         self.output_box.config(state="disabled")
 
+        self._load_sample()
         self.apply_language()
 
     def apply_language(self):
@@ -1600,36 +1918,49 @@ class PlaygroundScreen(tk.Frame):
         self.language_field_label.config(text=tr(app, "language_field_label"))
         self.run_btn.config(text=tr(app, "run_code_btn"))
         self.reset_btn.config(text=tr(app, "reset_btn"))
+        self.input_title_label.config(text=tr(app, "playground_input_label"))
         self.output_title_label.config(text=tr(app, "output_label"))
 
-    def on_language_change(self, event=None):
+    def _load_sample(self):
         self.code_box.delete("1.0", tk.END)
         self.code_box.insert(tk.END, DEFAULT_SNIPPETS[self.language_var.get()])
+        self.input_box.delete("1.0", tk.END)
+        self.code_box.edit_reset()
+        self.editor.refresh()
+
+    def on_language_change(self, event=None):
+        self._load_sample()
 
     def reset_code(self):
-        self.code_box.delete("1.0", tk.END)
-        self.code_box.insert(tk.END, DEFAULT_SNIPPETS[self.language_var.get()])
+        self._load_sample()
 
     def run_code(self):
-        code = self.code_box.get("1.0", tk.END)
+        code = self.code_box.get("1.0", "end-1c")
+        stdin_text = self.input_box.get("1.0", "end-1c")
         language = self.language_var.get()
 
         self._set_output(tr(self.app, "running_code_msg", language=language))
         self.run_btn.config(state="disabled")
-        threading.Thread(target=self._run_code_thread, args=(language, code), daemon=True).start()
+        threading.Thread(target=self._run_code_thread, args=(language, code, stdin_text),
+                         daemon=True).start()
 
-    def _run_code_thread(self, language, code):
-        result = code_runner.run_code(language, code)
+    def _run_code_thread(self, language, code, stdin_text):
+        result = code_runner.run_code(language, code, stdin_text)
         self.after(0, self._show_run_result, result)
 
     def _show_run_result(self, result):
+        output = result["output"]
         if result["success"]:
-            self._set_output(result["output"] or tr(self.app, "no_output_msg"))
+            self._set_output(output or tr(self.app, "no_output_msg"))
         else:
-            self._set_output(tr(self.app, "error_prefix") + result["error"])
+            # whatever the program printed before it failed, then the error
+            gap = "\n" if output and not output.endswith("\n") else ""
+            self._set_output(output + gap + tr(self.app, "error_prefix") + result["error"])
         self.run_btn.config(state="normal")
 
     def _set_output(self, text):
+        if len(text) > self.MAX_OUTPUT_CHARS:
+            text = text[: self.MAX_OUTPUT_CHARS] + tr(self.app, "output_cut_msg")
         self.output_box.config(state="normal")
         self.output_box.delete("1.0", tk.END)
         self.output_box.insert(tk.END, text)

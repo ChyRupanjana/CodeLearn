@@ -18,11 +18,38 @@ import re
 
 TIMEOUT_SECONDS = 10
 
+# No black console window flashing up on Windows when the app was started
+# without a console (for example from a codelearn:// link).
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Text going in and out of the programs is always UTF-8.
+_TEXT = dict(text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+
+
+def _python_executable():
+    """The Python used to run the student's code. When the app itself runs under
+    pythonw.exe (no console), that program has no output at all, so print()
+    shows nothing. Use the normal python.exe that sits next to it instead."""
+    exe = sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
+        console = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(console):
+            return console
+    return exe
+
+
+def _with_newline(stdin_input):
+    """Most judges feed the input with a newline at the end."""
+    if stdin_input and not stdin_input.endswith("\n"):
+        return stdin_input + "\n"
+    return stdin_input
+
 SUPPORTED_LANGUAGES = ["python", "c", "cpp", "java"]
 
 
 def run_code(language, code, stdin_input=""):
     language = language.lower().strip()
+    stdin_input = _with_newline(stdin_input)
     try:
         if language == "python":
             return _run_python(code, stdin_input)
@@ -45,11 +72,12 @@ def _run_python(code, stdin_input):
 
     try:
         result = subprocess.run(
-            [sys.executable, temp_path],
+            [_python_executable(), temp_path],
             input=stdin_input,
             capture_output=True,
-            text=True,
             timeout=TIMEOUT_SECONDS,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            **_TEXT,
         )
         if result.returncode != 0:
             return {"success": False, "output": result.stdout, "error": result.stderr}
@@ -73,13 +101,13 @@ def _run_c_cpp(language, code, stdin_input):
     try:
         compile_result = subprocess.run(
             [compiler, src_path, "-o", exe_path],
-            capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+            capture_output=True, timeout=TIMEOUT_SECONDS, **_TEXT,
         )
         if compile_result.returncode != 0:
             return {"success": False, "output": "", "error": compile_result.stderr}
 
         run_result = subprocess.run(
-            [exe_path], input=stdin_input, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+            [exe_path], input=stdin_input, capture_output=True, timeout=TIMEOUT_SECONDS, **_TEXT,
         )
         if run_result.returncode != 0:
             return {"success": False, "output": run_result.stdout, "error": run_result.stderr}
@@ -109,14 +137,14 @@ def _run_java(code, stdin_input):
     try:
         compile_result = subprocess.run(
             ["javac", src_path],
-            capture_output=True, text=True, timeout=TIMEOUT_SECONDS, cwd=temp_dir,
+            capture_output=True, timeout=TIMEOUT_SECONDS, cwd=temp_dir, **_TEXT,
         )
         if compile_result.returncode != 0:
             return {"success": False, "output": "", "error": compile_result.stderr}
 
         run_result = subprocess.run(
             ["java", "-cp", temp_dir, class_name],
-            input=stdin_input, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+            input=stdin_input, capture_output=True, timeout=TIMEOUT_SECONDS, **_TEXT,
         )
         if run_result.returncode != 0:
             return {"success": False, "output": run_result.stdout, "error": run_result.stderr}
