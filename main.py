@@ -93,10 +93,15 @@ TEXTS = {
     # LessonListScreen
     "lessons_title_suffix": {"en": "Lessons", "bn": "পাঠসমূহ"},
     "take_quiz_btn": {"en": "📝 Take Module Quiz", "bn": "📝 কুইজ দাও"},
-    "search_placeholder": {"en": "Type a lesson name...", "bn": "পাঠের নাম লিখুন..."},
+    "search_placeholder": {"en": "Type a lesson name or number...", "bn": "পাঠের নাম বা নম্বর লিখুন..."},
     "search_label": {"en": "🔍 Search lessons", "bn": "🔍 পাঠ খুঁজুন"},
     "start_here_title": {"en": "⭐ Start here: the first 5 lessons", "bn": "⭐ এখান থেকে শুরু করুন: প্রথম ৫টি পাঠ"},
-    "all_lessons_title": {"en": "All lessons", "bn": "সব পাঠ"},
+    "search_results_title": {"en": "Search results", "bn": "খোঁজার ফলাফল"},
+    "search_hint_text": {"en": "Finished a lesson? Type the next lesson's number in the search box (for example 6) to find it.",
+                         "bn": "একটি পাঠ শেষ করেছেন? পরের পাঠ খুঁজতে search box-এ তার নম্বর লিখুন (যেমন ৬)।"},
+    "progress_text": {"en": "✅ {done} / {total} completed  ·  {left} left",
+                      "bn": "✅ {total}টির মধ্যে {done}টি শেষ  ·  বাকি {left}টি"},
+    "progress_all_done": {"en": "🎉 All {total} lessons completed", "bn": "🎉 সব {total}টি পাঠ শেষ"},
     "no_results_msg": {"en": "No lessons match your search.", "bn": "কোনো পাঠ পাওয়া যায়নি।"},
     "search_contests_placeholder": {"en": "🔍 Search contests by name or topic...", "bn": "🔍 নাম বা টপিক দিয়ে কনটেস্ট খুঁজুন..."},
 
@@ -925,19 +930,30 @@ class LessonListScreen(tk.Frame):
                                      anchor="e", x=-6)
 
         # Suggestions for a beginner: the first 5 lessons of this module
-        self.suggest_title = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
-                                       fg="#c76b12", anchor="w")
-        self.suggest_title.pack(fill="x", padx=20, pady=(10, 3))
+        suggest_header = tk.Frame(self, bg=BG_COLOR)
+        suggest_header.pack(fill="x", padx=20, pady=(10, 3))
+        self.suggest_title = tk.Label(suggest_header, font=("Helvetica", 12, "bold"),
+                                       bg=BG_COLOR, fg="#c76b12", anchor="w")
+        self.suggest_title.pack(side="left")
+        # far right of the same row: how many lessons are finished out of all
+        self.progress_label = tk.Label(suggest_header, font=("Helvetica", 12, "bold"),
+                                        bg=BG_COLOR, fg="#27ae60", anchor="e")
+        self.progress_label.pack(side="right")
+
         self.suggest_frame = tk.Frame(self, bg=BG_COLOR)
         self.suggest_frame.pack(fill="x", padx=20)
 
-        self.all_title = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
-                                   fg=ACCENT_COLOR, anchor="w")
-        self.all_title.pack(fill="x", padx=20, pady=(12, 0))
-
-        self.listbox = tk.Listbox(self, font=("Helvetica", 13), height=8)
-        self.listbox.pack(fill="both", expand=True, padx=20, pady=(4, 10))
+        # Below the 5 suggestions: a hint while the search box is empty, and
+        # the search results once the user types something.
+        self.results_frame = tk.Frame(self, bg=BG_COLOR)
+        self.results_frame.pack(fill="both", expand=True, padx=20)
+        self.hint_label = tk.Label(self.results_frame, font=("Helvetica", 11), bg=BG_COLOR,
+                                    fg="#666666", anchor="w", justify="left", wraplength=900)
+        self.all_title = tk.Label(self.results_frame, font=("Helvetica", 12, "bold"),
+                                   bg=BG_COLOR, fg=ACCENT_COLOR, anchor="w")
+        self.listbox = tk.Listbox(self.results_frame, font=("Helvetica", 13), height=8)
         self.listbox.bind("<<ListboxSelect>>", self.select_lesson)
+        self._show_results_area(False)
 
         self.apply_language()
 
@@ -948,7 +964,8 @@ class LessonListScreen(tk.Frame):
         self.contests_btn.config(text=tr(app, "contests_btn"))
         self.search_label.config(text=tr(app, "search_label"))
         self.suggest_title.config(text=tr(app, "start_here_title"))
-        self.all_title.config(text=tr(app, "all_lessons_title"))
+        self.all_title.config(text=tr(app, "search_results_title"))
+        self.hint_label.config(text=tr(app, "search_hint_text"))
         self._set_placeholder()
 
     def _set_placeholder(self):
@@ -982,8 +999,10 @@ class LessonListScreen(tk.Frame):
 
         completed = self.app.get_current_user_data()["completed_lessons"]
         self.all_lessons = []
-        for lesson in dm.get_lessons_by_module(self.app.data, module):
+        # number = the lesson's place inside this module (1, 2, 3 ...)
+        for number, lesson in enumerate(dm.get_lessons_by_module(self.app.data, module), start=1):
             self.all_lessons.append({
+                "number": number,
                 "id": lesson["id"],
                 "title_en": lesson["title_en"],
                 "title_bn": lesson["title_bn"],
@@ -994,18 +1013,37 @@ class LessonListScreen(tk.Frame):
 
     def render_suggestions(self):
         """Shows the first 5 lessons of this module as buttons, so a beginner
-        knows where to start."""
+        knows where to start, and how many lessons are finished in total."""
+        lessons = getattr(self, "all_lessons", [])
+        total = len(lessons)
+        done = sum(1 for l in lessons if l["completed"])
+        if total and done >= total:
+            self.progress_label.config(text=tr(self.app, "progress_all_done", total=total))
+        else:
+            self.progress_label.config(
+                text=tr(self.app, "progress_text", done=done, total=total, left=total - done))
+
         for widget in self.suggest_frame.winfo_children():
             widget.destroy()
         for number, lesson in enumerate(getattr(self, "all_lessons", [])[:5], start=1):
             title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
             mark = "✅" if lesson["completed"] else "⬜"
-            tk.Button(self.suggest_frame, text=f"{number}.   {mark}   {title}", anchor="w",
+            tk.Button(self.suggest_frame, text=f"{lesson['number']}.   {mark}   {title}", anchor="w",
                       justify="left", font=("Helvetica", 12), bg="#fff3e0",
                       activebackground="#ffe0b2", relief="flat", bd=0, cursor="hand2",
                       padx=10, pady=4,
                       command=lambda lid=lesson["id"]: self.open_lesson(lid)
                       ).pack(fill="x", pady=1)
+
+    def _show_results_area(self, searching):
+        """Empty search box: only the hint. Typing: the results list appears."""
+        for widget in (self.hint_label, self.all_title, self.listbox):
+            widget.pack_forget()
+        if searching:
+            self.all_title.pack(fill="x", pady=(12, 0))
+            self.listbox.pack(fill="both", expand=True, pady=(4, 10))
+        else:
+            self.hint_label.pack(fill="x", pady=(18, 0))
 
     def filter_lessons(self):
         if getattr(self, "_suppress_filter", False):
@@ -1017,14 +1055,21 @@ class LessonListScreen(tk.Frame):
 
         self.listbox.delete(0, tk.END)
         self.lesson_ids = []
+        self._show_results_area(bool(query))
+        if not query:
+            return
         for lesson in getattr(self, "all_lessons", []):
             title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
-            if query and query not in title.lower() \
+            if query.isdigit():
+                # A number finds exactly that lesson, so typing 2 does not also give 12
+                if lesson["number"] != int(query):
+                    continue
+            elif query and query not in title.lower() \
                     and query not in lesson["title_en"].lower() \
                     and query not in lesson["title_bn"].lower():
                 continue
             mark = "✅ " if lesson["completed"] else "⬜ "
-            self.listbox.insert(tk.END, f"{mark}{title}")
+            self.listbox.insert(tk.END, f"{lesson['number']}.  {mark}{title}")
             self.lesson_ids.append(lesson["id"])
 
         if query and not self.lesson_ids:
