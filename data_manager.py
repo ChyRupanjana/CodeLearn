@@ -146,6 +146,31 @@ def get_quizzes_by_module(data, module):
     } for q in quizzes]
 
 
+def add_quiz(data, module, question_en, question_bn, options, answer):
+    """Creates a new quiz question (admin tool). New id = current max id + 1.
+    options is a list of option texts in display order; answer must be one of them.
+    The question row and its options are saved in a single transaction."""
+    if answer not in options:
+        raise ValueError("answer must be one of the options")
+    row = _query("SELECT COALESCE(MAX(quiz_id), 0) AS m FROM quiz")[0]
+    new_id = row["m"] + 1
+    statements = [(
+        "INSERT INTO quiz (quiz_id, module_id, question_en, question_bn, answer) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (new_id, module, question_en, question_bn, answer),
+    )]
+    for number, text in enumerate(options, start=1):
+        statements.append((
+            "INSERT INTO quiz_option (quiz_id, option_no, option_text) VALUES (%s, %s, %s)",
+            (new_id, number, text),
+        ))
+    _run_many(statements)
+    return {
+        "id": new_id, "module": module, "question_en": question_en,
+        "question_bn": question_bn, "options": list(options), "answer": answer,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Users and progress
 # ---------------------------------------------------------------------------

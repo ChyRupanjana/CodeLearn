@@ -269,6 +269,7 @@ TEXTS = {
     "add_content_title": {"en": "Add New Content", "bn": "নতুন কনটেন্ট যোগ করো"},
     "tab_add_lesson": {"en": "📘 Add Lesson", "bn": "📘 পাঠ যোগ করো"},
     "tab_add_contest": {"en": "🏆 Add Contest", "bn": "🏆 কনটেস্ট যোগ করো"},
+    "tab_add_quiz": {"en": "📝 Add Quiz", "bn": "📝 কুইজ যোগ করো"},
 
     "field_module": {"en": "Module", "bn": "মডিউল"},
     "field_title_en": {"en": "Title (English)", "bn": "শিরোনাম (ইংরেজি)"},
@@ -280,6 +281,21 @@ TEXTS = {
     "save_lesson_btn": {"en": "💾 Save Lesson", "bn": "💾 পাঠ সংরক্ষণ করো"},
     "lesson_saved_msg": {"en": "Lesson added successfully!", "bn": "পাঠ সফলভাবে যোগ হয়েছে!"},
     "fill_all_fields_msg": {"en": "Please fill in all fields.", "bn": "সব ঘর পূরণ করো।"},
+
+    "field_question_en": {"en": "Question (English)", "bn": "প্রশ্ন (ইংরেজি)"},
+    "field_question_bn": {"en": "Question (Bangla)", "bn": "প্রশ্ন (বাংলা)"},
+    "field_options_label": {"en": "Options (tick the correct one)",
+                             "bn": "অপশন (সঠিকটা টিক দাও)"},
+    "field_option_n": {"en": "Option {n}", "bn": "অপশন {n}"},
+    "save_quiz_btn": {"en": "💾 Save Quiz", "bn": "💾 কুইজ সংরক্ষণ করো"},
+    "quiz_saved_msg": {"en": "Quiz question added successfully!",
+                        "bn": "কুইজের প্রশ্ন সফলভাবে যোগ হয়েছে!"},
+    "need_two_options_msg": {"en": "Fill in at least two options.",
+                              "bn": "অন্তত দুটো অপশন পূরণ করো।"},
+    "need_correct_option_msg": {"en": "The option you ticked as correct is empty. Pick a filled option.",
+                                 "bn": "যে অপশনটা সঠিক হিসেবে টিক দিয়েছ সেটা ফাঁকা। একটা পূরণ করা অপশন বেছে নাও।"},
+    "duplicate_options_msg": {"en": "Two options have the same text. Make each option different.",
+                               "bn": "দুটো অপশনের লেখা একই। প্রতিটা অপশন আলাদা রাখো।"},
 
     "field_unlock_after": {"en": "Unlock after N lessons", "bn": "কতগুলো পাঠের পরে আনলক হবে"},
     "problems_added_label": {"en": "Problems added: {n}", "bn": "যোগ করা প্রবলেম: {n}"},
@@ -2869,11 +2885,12 @@ class PlagiarismCheckScreen(tk.Frame):
 
 
 class AddContentScreen(tk.Frame):
-    """Admin-only tool with two tabs: 'Add Lesson' (a simple form saved to
-    the lesson table) and 'Add Contest' (build a contest by adding one or
+    """Admin-only tool with three tabs: 'Add Lesson' (a simple form saved to
+    the lesson table), 'Add Contest' (build a contest by adding one or
     more problems, each with its own test cases, then save to the contest,
-    problem and test_case tables). New content shows up immediately for
-    students, no manual editing needed."""
+    problem and test_case tables) and 'Add Quiz' (one multiple-choice
+    question with its options, saved to the quiz and quiz_option tables).
+    New content shows up immediately for students, no manual editing needed."""
 
     def __init__(self, parent, app):
         super().__init__(parent, bg=BG_COLOR)
@@ -2893,11 +2910,14 @@ class AddContentScreen(tk.Frame):
 
         self.lesson_tab = tk.Frame(self.notebook, bg=BG_COLOR)
         self.contest_tab = tk.Frame(self.notebook, bg=BG_COLOR)
+        self.quiz_tab = tk.Frame(self.notebook, bg=BG_COLOR)
         self.notebook.add(self.lesson_tab, text="")
         self.notebook.add(self.contest_tab, text="")
+        self.notebook.add(self.quiz_tab, text="")
 
         self._build_lesson_tab()
         self._build_contest_tab()
+        self._build_quiz_tab()
         self.apply_language()
 
     def apply_language(self):
@@ -2906,6 +2926,7 @@ class AddContentScreen(tk.Frame):
         self.title_label.config(text=tr(app, "add_content_title"))
         self.notebook.tab(0, text=tr(app, "tab_add_lesson"))
         self.notebook.tab(1, text=tr(app, "tab_add_contest"))
+        self.notebook.tab(2, text=tr(app, "tab_add_quiz"))
 
         self.module_label.config(text=tr(app, "field_module"))
         self.title_en_label.config(text=tr(app, "field_title_en"))
@@ -2920,6 +2941,14 @@ class AddContentScreen(tk.Frame):
         self.add_problem_btn.config(text=tr(app, "add_problem_btn"))
         self.save_contest_btn.config(text=tr(app, "save_contest_btn"))
         self._refresh_problems_label()
+
+        self.q_module_label.config(text=tr(app, "field_module"))
+        self.q_en_label.config(text=tr(app, "field_question_en"))
+        self.q_bn_label.config(text=tr(app, "field_question_bn"))
+        self.q_options_label.config(text=tr(app, "field_options_label"))
+        for n, label in enumerate(self.quiz_option_labels, start=1):
+            label.config(text=tr(app, "field_option_n", n=n))
+        self.save_quiz_btn.config(text=tr(app, "save_quiz_btn"))
 
     # ---------------------------------------------------------------
     # Add Lesson tab
@@ -2989,6 +3018,93 @@ class AddContentScreen(tk.Frame):
             widget.delete("1.0", tk.END)
 
         messagebox.showinfo(tr(app, "add_content_title"), tr(app, "lesson_saved_msg"))
+
+    # ---------------------------------------------------------------
+    # Add Quiz tab
+    # ---------------------------------------------------------------
+    QUIZ_OPTION_COUNT = 4
+
+    def _build_quiz_tab(self):
+        frame = self.quiz_tab
+        pad = {"padx": 20, "pady": (10, 2)}
+
+        self.q_module_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.q_module_label.pack(anchor="w", **pad)
+        self.quiz_module_var = tk.StringVar(value="python")
+        ttk.Combobox(frame, textvariable=self.quiz_module_var,
+                     values=["python", "c", "cpp"], state="readonly", width=12).pack(anchor="w", padx=20)
+
+        self.q_en_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.q_en_label.pack(anchor="w", **pad)
+        self.quiz_question_en = tk.Text(frame, height=3, font=("Helvetica", 11), wrap="word")
+        self.quiz_question_en.pack(fill="x", padx=20)
+
+        self.q_bn_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.q_bn_label.pack(anchor="w", **pad)
+        self.quiz_question_bn = tk.Text(frame, height=3, font=("Helvetica", 11), wrap="word")
+        self.quiz_question_bn.pack(fill="x", padx=20)
+
+        self.q_options_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
+        self.q_options_label.pack(anchor="w", **pad)
+
+        # One row per option: a radio button (marks the correct one) + the text box.
+        self.quiz_correct_var = tk.IntVar(value=0)
+        self.quiz_option_entries = []
+        self.quiz_option_labels = []
+        for i in range(self.QUIZ_OPTION_COUNT):
+            row = tk.Frame(frame, bg=BG_COLOR)
+            row.pack(fill="x", padx=20, pady=2)
+            tk.Radiobutton(row, variable=self.quiz_correct_var, value=i,
+                           bg=BG_COLOR, activebackground=BG_COLOR).pack(side="left")
+            label = tk.Label(row, width=10, anchor="w", font=("Helvetica", 10), bg=BG_COLOR, fg="#555")
+            label.pack(side="left")
+            entry = tk.Entry(row, font=("Helvetica", 11))
+            entry.pack(side="left", fill="x", expand=True)
+            self.quiz_option_labels.append(label)
+            self.quiz_option_entries.append(entry)
+
+        self.save_quiz_btn = tk.Button(frame, bg=BTN_COLOR, fg="white",
+                                        font=("Helvetica", 11, "bold"), command=self.save_quiz)
+        self.save_quiz_btn.pack(anchor="w", padx=20, pady=15)
+
+    def save_quiz(self):
+        app = self.app
+        title = tr(app, "add_content_title")
+        module = self.quiz_module_var.get()
+        question_en = self.quiz_question_en.get("1.0", tk.END).strip()
+        question_bn = self.quiz_question_bn.get("1.0", tk.END).strip()
+
+        if not question_en or not question_bn:
+            messagebox.showwarning(title, tr(app, "fill_all_fields_msg"))
+            return
+
+        # Keep the order the admin typed, skip empty boxes, and remember
+        # which filled option was ticked as correct.
+        raw = [e.get().strip() for e in self.quiz_option_entries]
+        correct_index = self.quiz_correct_var.get()
+        if not raw[correct_index]:
+            messagebox.showwarning(title, tr(app, "need_correct_option_msg"))
+            return
+        answer = raw[correct_index]
+        options = [text for text in raw if text]
+
+        if len(options) < 2:
+            messagebox.showwarning(title, tr(app, "need_two_options_msg"))
+            return
+        if len(set(options)) != len(options):
+            messagebox.showwarning(title, tr(app, "duplicate_options_msg"))
+            return
+
+        dm.add_quiz(app.data, module, question_en, question_bn, options, answer)
+        app.refresh_data()
+
+        self.quiz_question_en.delete("1.0", tk.END)
+        self.quiz_question_bn.delete("1.0", tk.END)
+        for entry in self.quiz_option_entries:
+            entry.delete(0, tk.END)
+        self.quiz_correct_var.set(0)
+
+        messagebox.showinfo(title, tr(app, "quiz_saved_msg"))
 
     # ---------------------------------------------------------------
     # Add Contest tab
