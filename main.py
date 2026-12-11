@@ -93,7 +93,10 @@ TEXTS = {
     # LessonListScreen
     "lessons_title_suffix": {"en": "Lessons", "bn": "পাঠসমূহ"},
     "take_quiz_btn": {"en": "📝 Take Module Quiz", "bn": "📝 কুইজ দাও"},
-    "search_placeholder": {"en": "🔍 Search lessons...", "bn": "🔍 পাঠ খুঁজুন..."},
+    "search_placeholder": {"en": "Type a lesson name...", "bn": "পাঠের নাম লিখুন..."},
+    "search_label": {"en": "🔍 Search lessons", "bn": "🔍 পাঠ খুঁজুন"},
+    "start_here_title": {"en": "⭐ Start here: the first 5 lessons", "bn": "⭐ এখান থেকে শুরু করুন: প্রথম ৫টি পাঠ"},
+    "all_lessons_title": {"en": "All lessons", "bn": "সব পাঠ"},
     "no_results_msg": {"en": "No lessons match your search.", "bn": "কোনো পাঠ পাওয়া যায়নি।"},
     "search_contests_placeholder": {"en": "🔍 Search contests by name or topic...", "bn": "🔍 নাম বা টপিক দিয়ে কনটেস্ট খুঁজুন..."},
 
@@ -314,13 +317,14 @@ def parse_app_link(url):
         codelearn://quiz/<python|c|cpp>        quiz of a module
         codelearn://contest/<contest_id>
         codelearn://problem/<problem_id>
+        codelearn://leaderboard/<contest_id>
     """
     if not url or not url.lower().startswith(LINK_PREFIX):
         return None
     rest = url[len(LINK_PREFIX):].strip().strip("/")
     kind, _, value = rest.partition("/")
     kind = kind.lower()
-    if kind not in ("home", "module", "lesson", "quiz", "contest", "problem"):
+    if kind not in ("home", "module", "lesson", "quiz", "contest", "problem", "leaderboard"):
         return None
     return kind, value.strip("/")
 
@@ -530,9 +534,9 @@ class CodeLearnApp(tk.Tk):
             self.show_frame("LessonDetailScreen")
             return
 
-        # contest / problem
+        # contest / problem / leaderboard
         contest, problem = None, None
-        if kind == "contest":
+        if kind in ("contest", "leaderboard"):
             contest = dm.get_contest_by_id(self.contests, value)
         else:
             for c in self.contests:
@@ -556,6 +560,9 @@ class CodeLearnApp(tk.Tk):
         contest_list.open_contest(contest)
         if problem:
             self.frames["ContestScreen"].open_problem(problem)
+        if kind == "leaderboard":
+            self.frames["LeaderboardScreen"].on_show()
+            self.show_frame("LeaderboardScreen")
 
     def show_frame(self, name):
         frame = self.frames[name]
@@ -900,6 +907,10 @@ class LessonListScreen(tk.Frame):
         self.contests_btn.pack(side="right", padx=8)
         LanguageToggle(top, app, on_change=self.on_show).pack(side="right", padx=10)
 
+        self.search_label = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
+                                      fg=ACCENT_COLOR, anchor="w")
+        self.search_label.pack(fill="x", padx=20, pady=(0, 3))
+
         search_frame = tk.Frame(self, bg=BG_COLOR)
         search_frame.pack(fill="x", padx=20, pady=(0, 5))
         self.search_var = tk.StringVar()
@@ -913,8 +924,19 @@ class LessonListScreen(tk.Frame):
         self.clear_search_btn.place(in_=self.search_entry, relx=1.0, rely=0.5,
                                      anchor="e", x=-6)
 
-        self.listbox = tk.Listbox(self, font=("Helvetica", 13), height=15)
-        self.listbox.pack(fill="both", expand=True, padx=20, pady=10)
+        # Suggestions for a beginner: the first 5 lessons of this module
+        self.suggest_title = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
+                                       fg="#c76b12", anchor="w")
+        self.suggest_title.pack(fill="x", padx=20, pady=(10, 3))
+        self.suggest_frame = tk.Frame(self, bg=BG_COLOR)
+        self.suggest_frame.pack(fill="x", padx=20)
+
+        self.all_title = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
+                                   fg=ACCENT_COLOR, anchor="w")
+        self.all_title.pack(fill="x", padx=20, pady=(12, 0))
+
+        self.listbox = tk.Listbox(self, font=("Helvetica", 13), height=8)
+        self.listbox.pack(fill="both", expand=True, padx=20, pady=(4, 10))
         self.listbox.bind("<<ListboxSelect>>", self.select_lesson)
 
         self.apply_language()
@@ -924,6 +946,9 @@ class LessonListScreen(tk.Frame):
         self.back_btn.config(text=tr(app, "back_btn"))
         self.quiz_btn.config(text=tr(app, "take_quiz_btn"))
         self.contests_btn.config(text=tr(app, "contests_btn"))
+        self.search_label.config(text=tr(app, "search_label"))
+        self.suggest_title.config(text=tr(app, "start_here_title"))
+        self.all_title.config(text=tr(app, "all_lessons_title"))
         self._set_placeholder()
 
     def _set_placeholder(self):
@@ -965,13 +990,30 @@ class LessonListScreen(tk.Frame):
                 "completed": lesson["id"] in completed,
             })
         self.filter_lessons()
+        self.render_suggestions()
+
+    def render_suggestions(self):
+        """Shows the first 5 lessons of this module as buttons, so a beginner
+        knows where to start."""
+        for widget in self.suggest_frame.winfo_children():
+            widget.destroy()
+        for number, lesson in enumerate(getattr(self, "all_lessons", [])[:5], start=1):
+            title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
+            mark = "✅" if lesson["completed"] else "⬜"
+            tk.Button(self.suggest_frame, text=f"{number}.   {mark}   {title}", anchor="w",
+                      justify="left", font=("Helvetica", 12), bg="#fff3e0",
+                      activebackground="#ffe0b2", relief="flat", bd=0, cursor="hand2",
+                      padx=10, pady=4,
+                      command=lambda lid=lesson["id"]: self.open_lesson(lid)
+                      ).pack(fill="x", pady=1)
 
     def filter_lessons(self):
         if getattr(self, "_suppress_filter", False):
             return
-        query = self.search_var.get().strip().lower()
-        if query == getattr(self, "_placeholder_text", None):
-            query = ""
+        raw = self.search_var.get().strip()
+        placeholder = (getattr(self, "_placeholder_text", None) or "").strip()
+        # The grey hint text in the box is not a search
+        query = "" if raw == placeholder else raw.lower()
 
         self.listbox.delete(0, tk.END)
         self.lesson_ids = []
@@ -992,7 +1034,9 @@ class LessonListScreen(tk.Frame):
         selection = self.listbox.curselection()
         if not selection or selection[0] >= len(self.lesson_ids):
             return
-        lesson_id = self.lesson_ids[selection[0]]
+        self.open_lesson(self.lesson_ids[selection[0]])
+
+    def open_lesson(self, lesson_id):
         detail_frame = self.app.frames["LessonDetailScreen"]
         detail_frame.load_lesson(lesson_id)
         self.app.show_frame("LessonDetailScreen")
@@ -1609,9 +1653,10 @@ class ContestListScreen(tk.Frame):
         if getattr(self, "_suppress_filter", False):
             return
         app = self.app
-        query = self.search_var.get().strip().lower()
-        if query == getattr(self, "_placeholder_text", None):
-            query = ""
+        raw = self.search_var.get().strip()
+        placeholder = (getattr(self, "_placeholder_text", None) or "").strip()
+        # The grey hint text in the box is not a search
+        query = "" if raw == placeholder else raw.lower()
 
         for widget in self.list_container.winfo_children():
             widget.destroy()
