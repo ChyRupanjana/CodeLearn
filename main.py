@@ -430,6 +430,9 @@ class LanguageToggle(tk.Frame):
 class CodeLearnApp(tk.Tk):
     def __init__(self):
         super().__init__()
+        self._closing = False
+        self._poll_after_id = None
+        self._link_server = None
         self.title("One Click Learn — Bilingual Coding Learning App")
         self.geometry("1000x680")
         self.configure(bg=BG_COLOR)
@@ -474,20 +477,23 @@ class CodeLearnApp(tk.Tk):
         else:
             self.show_frame("LoginScreen")
 
+        # Close the listener and cancel the recurring Tk callback cleanly.
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
     def start_link_server(self):
-        """Listens on the local port so later link clicks reuse this window.
-        If the port is busy (another copy already listens), this copy simply
-        runs without the listener."""
+        """Listen for codelearn:// links sent by later app launches."""
         self._link_queue = queue.Queue()
         try:
             server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind(("127.0.0.1", LINK_PORT))
             server.listen(5)
+            self._link_server = server
         except OSError:
             return
 
         def accept_loop():
-            while True:
+            while not self._closing:
                 try:
                     conn, _ = server.accept()
                 except OSError:
@@ -497,15 +503,20 @@ class CodeLearnApp(tk.Tk):
                         conn.settimeout(1.0)
                         data = conn.recv(2048).decode("utf-8", "ignore").strip()
                         conn.sendall(LINK_REPLY)
-                        self._link_queue.put(data)
+                        if not self._closing and data:
+                            self._link_queue.put(data)
                     except OSError:
                         pass
 
         threading.Thread(target=accept_loop, daemon=True).start()
-        self.after(200, self._poll_link_queue)
+        if not self._closing:
+            self._poll_after_id = self.after(200, self._poll_link_queue)
 
     def _poll_link_queue(self):
-        """Runs in the Tk thread: handles links sent by other launches."""
+        """Runs in the Tk thread and handles links sent by other launches."""
+        if self._closing:
+            return
+
         try:
             while True:
                 url = self._link_queue.get_nowait()
@@ -516,13 +527,43 @@ class CodeLearnApp(tk.Tk):
                     self.open_pending_link()
         except queue.Empty:
             pass
-        self.after(200, self._poll_link_queue)
+        except tk.TclError:
+            return
+
+        if not self._closing:
+            try:
+                self._poll_after_id = self.after(200, self._poll_link_queue)
+            except tk.TclError:
+                self._poll_after_id = None
+
+    def on_close(self):
+        """Stop background link handling before destroying the Tk window."""
+        if self._closing:
+            return
+
+        self._closing = True
+
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
+
+        if self._link_server is not None:
+            try:
+                self._link_server.close()
+            except OSError:
+                pass
+            self._link_server = None
+
+        self.destroy()
 
     def _bring_to_front(self):
         self.deiconify()
         self.lift()
         self.attributes("-topmost", True)
-        self.after(300, lambda: self.attributes("-topmost", False))
+        self.after(300, lambda: self.attributes("-topmost", False) if not self._closing else None)
         self.focus_force()
 
     def open_pending_link(self):
