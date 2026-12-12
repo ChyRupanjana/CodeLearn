@@ -38,7 +38,7 @@ BG_COLOR = "#f5f6fa"
 ACCENT_COLOR = "#2c3e50"
 BTN_COLOR = "#2980b9"
 
-LANGUAGES = ["python", "c", "cpp"]
+LANGUAGES = ["c", "cpp", "python"]
 
 DEFAULT_SNIPPETS = {
     "python": 'print("Hello, World!")',
@@ -871,12 +871,12 @@ class HomeScreen(tk.Frame):
 
 
 class ModuleSelectScreen(tk.Frame):
-    """Lets the user pick which language module to study: Python, C, or C++."""
+    """Lets the user pick which language module to study: C, C++, or Python."""
 
     MODULE_KEYS = [
-        ("python", "python_module", "#3776ab"),
         ("c", "c_module", "#5c6bc0"),
         ("cpp", "cpp_module", "#00599c"),
+        ("python", "python_module", "#3776ab"),
     ]
 
     def __init__(self, parent, app):
@@ -2963,7 +2963,7 @@ class AddContentScreen(tk.Frame):
         module_row = tk.Frame(frame, bg=BG_COLOR)
         module_row.pack(anchor="w", padx=20)
         ttk.Combobox(module_row, textvariable=self.lesson_module_var,
-                     values=["python", "c", "cpp"], state="readonly", width=12).pack(side="left")
+                     values=["c", "cpp", "python"], state="readonly", width=12).pack(side="left")
 
         self.title_en_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
         self.title_en_label.pack(anchor="w", **pad)
@@ -3032,7 +3032,7 @@ class AddContentScreen(tk.Frame):
         self.q_module_label.pack(anchor="w", **pad)
         self.quiz_module_var = tk.StringVar(value="python")
         ttk.Combobox(frame, textvariable=self.quiz_module_var,
-                     values=["python", "c", "cpp"], state="readonly", width=12).pack(anchor="w", padx=20)
+                     values=["c", "cpp", "python"], state="readonly", width=12).pack(anchor="w", padx=20)
 
         self.q_en_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
         self.q_en_label.pack(anchor="w", **pad)
@@ -3117,7 +3117,7 @@ class AddContentScreen(tk.Frame):
         self.c_module_label.pack(anchor="w", **pad)
         self.contest_module_var = tk.StringVar(value="python")
         ttk.Combobox(frame, textvariable=self.contest_module_var,
-                     values=["python", "c", "cpp"], state="readonly", width=12).pack(anchor="w", padx=20)
+                     values=["c", "cpp", "python"], state="readonly", width=12).pack(anchor="w", padx=20)
 
         self.unlock_after_label = tk.Label(frame, font=("Helvetica", 11, "bold"), bg=BG_COLOR, fg=ACCENT_COLOR)
         self.unlock_after_label.pack(anchor="w", **pad)
