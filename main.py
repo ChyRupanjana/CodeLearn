@@ -107,6 +107,14 @@ TEXTS = {
                       "bn": "✅ {total}টির মধ্যে {done}টি শেষ  ·  বাকি {left}টি"},
     "progress_all_done": {"en": "🎉 All {total} lessons completed", "bn": "🎉 সব {total}টি পাঠ শেষ"},
     "no_results_msg": {"en": "No lessons match your search.", "bn": "কোনো পাঠ পাওয়া যায়নি।"},
+    "continue_btn": {"en": "▶ Continue: Lesson {n}, {title}", "bn": "▶ চালিয়ে যাও: পাঠ {n}, {title}"},
+    "continue_start": {"en": "▶ Start: Lesson {n}, {title}", "bn": "▶ শুরু করো: পাঠ {n}, {title}"},
+    "continue_all_done": {"en": "🎉 You finished every lesson in this module. Take the quiz or review any lesson below.",
+                           "bn": "🎉 এই মডিউলের সব পাঠ শেষ! কুইজ দাও অথবা নিচ থেকে যেকোনো পাঠ আবার পড়ো।"},
+    "filter_all": {"en": "All ({n})", "bn": "সব ({n})"},
+    "filter_todo": {"en": "Not done ({n})", "bn": "বাকি ({n})"},
+    "filter_done": {"en": "Done ({n})", "bn": "শেষ ({n})"},
+    "next_badge": {"en": "NEXT", "bn": "পরের পাঠ"},
     "search_contests_placeholder": {"en": "🔍 Search contests by name or topic...", "bn": "🔍 নাম বা টপিক দিয়ে কনটেস্ট খুঁজুন..."},
 
     # LessonDetailScreen
@@ -976,11 +984,27 @@ class ModuleSelectScreen(tk.Frame):
 
 
 class LessonListScreen(tk.Frame):
+    """All lessons of one module in a single scrollable list.
+    - a big Continue button jumps straight to the next unfinished lesson
+    - the search box filters the list live (by name or by lesson number)
+    - All / Not done / Done chips narrow the list
+    - finished lessons are faded green, the next lesson has an orange border"""
+
     MODULE_DISPLAY_NAMES = {"python": "Python", "c": "C", "cpp": "C++"}
+
+    ROW_BG = "white"
+    DONE_BG = "#eef7f1"
+    DONE_FG = "#6b7c74"
+    NEXT_BG = "#fff3e0"
+    NEXT_BORDER = "#e67e22"
 
     def __init__(self, parent, app):
         super().__init__(parent, bg=BG_COLOR)
         self.app = app
+        self.all_lessons = []
+        self.visible_ids = []
+        self._next_row = None
+        self.filter_mode = "all"          # all / todo / done
 
         top = tk.Frame(self, bg=BG_COLOR)
         top.pack(fill="x", pady=15, padx=20)
@@ -998,6 +1022,7 @@ class LessonListScreen(tk.Frame):
         self.contests_btn.pack(side="right", padx=8)
         LanguageToggle(top, app, on_change=self.on_show).pack(side="right", padx=10)
 
+        # ---- search box (filters the list while typing) ----
         self.search_label = tk.Label(self, font=("Helvetica", 12, "bold"), bg=BG_COLOR,
                                       fg=ACCENT_COLOR, anchor="w")
         self.search_label.pack(fill="x", padx=20, pady=(0, 3))
@@ -1009,49 +1034,61 @@ class LessonListScreen(tk.Frame):
         self.search_entry = tk.Entry(search_frame, textvariable=self.search_var,
                                       font=("Helvetica", 12), relief="solid", bd=1)
         self.search_entry.pack(fill="x", ipady=6)
+        self.search_entry.bind("<Return>", self._open_first_match)
         self.clear_search_btn = tk.Button(search_frame, text="✕", font=("Helvetica", 10),
                                            bg=BG_COLOR, bd=0, cursor="hand2",
-                                           command=lambda: self.search_var.set(""))
+                                           command=self._clear_search)
         self.clear_search_btn.place(in_=self.search_entry, relx=1.0, rely=0.5,
                                      anchor="e", x=-6)
 
-        # Suggestions for a beginner: the first 5 lessons of this module
-        suggest_header = tk.Frame(self, bg=BG_COLOR)
-        suggest_header.pack(fill="x", padx=20, pady=(10, 3))
-        self.suggest_title = tk.Label(suggest_header, font=("Helvetica", 12, "bold"),
-                                       bg=BG_COLOR, fg="#c76b12", anchor="w")
-        self.suggest_title.pack(side="left")
-        # far right of the same row: how many lessons are finished out of all
-        self.progress_label = tk.Label(suggest_header, font=("Helvetica", 12, "bold"),
+        # ---- Continue button (rebuilt every time the screen is shown) ----
+        self.continue_frame = tk.Frame(self, bg=BG_COLOR)
+        self.continue_frame.pack(fill="x", padx=20, pady=(10, 0))
+
+        # ---- filter chips on the left, progress count on the right ----
+        chips = tk.Frame(self, bg=BG_COLOR)
+        chips.pack(fill="x", padx=20, pady=(12, 6))
+        self.chip_buttons = {}
+        for mode in ("all", "todo", "done"):
+            btn = tk.Button(chips, font=("Helvetica", 10, "bold"), relief="flat", bd=0,
+                            cursor="hand2", padx=12, pady=4,
+                            command=lambda m=mode: self.set_filter(m))
+            btn.pack(side="left", padx=(0, 6))
+            self.chip_buttons[mode] = btn
+        self.progress_label = tk.Label(chips, font=("Helvetica", 12, "bold"),
                                         bg=BG_COLOR, fg="#27ae60", anchor="e")
         self.progress_label.pack(side="right")
 
-        self.suggest_frame = tk.Frame(self, bg=BG_COLOR)
-        self.suggest_frame.pack(fill="x", padx=20)
-
-        # Below the 5 suggestions: a hint while the search box is empty, and
-        # the search results once the user types something.
-        self.results_frame = tk.Frame(self, bg=BG_COLOR)
-        self.results_frame.pack(fill="both", expand=True, padx=20)
-        self.hint_label = tk.Label(self.results_frame, font=("Helvetica", 11), bg=BG_COLOR,
-                                    fg="#666666", anchor="w", justify="left", wraplength=900)
-        self.all_title = tk.Label(self.results_frame, font=("Helvetica", 12, "bold"),
-                                   bg=BG_COLOR, fg=ACCENT_COLOR, anchor="w")
-        self.listbox = tk.Listbox(self.results_frame, font=("Helvetica", 13), height=8)
-        self.listbox.bind("<<ListboxSelect>>", self.select_lesson)
-        self._show_results_area(False)
+        # ---- scrollable list of lessons ----
+        self.list_outer = tk.Frame(self, bg=BG_COLOR)
+        self.list_outer.pack(fill="both", expand=True, padx=20, pady=(0, 10))
+        self.list_canvas = tk.Canvas(self.list_outer, bg=BG_COLOR, highlightthickness=0,
+                                      yscrollincrement=30)
+        vbar = ttk.Scrollbar(self.list_outer, orient="vertical", command=self.list_canvas.yview)
+        self.list_canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side="right", fill="y")
+        self.list_canvas.pack(side="left", fill="both", expand=True)
+        self.list_inner = tk.Frame(self.list_canvas, bg=BG_COLOR)
+        self._inner_id = self.list_canvas.create_window((0, 0), window=self.list_inner, anchor="nw")
+        self.list_inner.bind("<Configure>", lambda e: self.list_canvas.configure(
+            scrollregion=self.list_canvas.bbox("all")))
+        self.list_canvas.bind("<Configure>", lambda e: self.list_canvas.itemconfig(
+            self._inner_id, width=e.width))
+        # One global wheel binding; the handler only scrolls when this screen
+        # is showing and the mouse is over the list (so other screens are safe).
+        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
 
         self.apply_language()
 
+    # ------------------------------------------------------------------
+    # language, placeholder, search box
+    # ------------------------------------------------------------------
     def apply_language(self):
         app = self.app
         self.back_btn.config(text=tr(app, "back_btn"))
         self.quiz_btn.config(text=tr(app, "take_quiz_btn"))
         self.contests_btn.config(text=tr(app, "contests_btn"))
         self.search_label.config(text=tr(app, "search_label"))
-        self.suggest_title.config(text=tr(app, "start_here_title"))
-        self.all_title.config(text=tr(app, "search_results_title"))
-        self.hint_label.config(text=tr(app, "search_hint_text"))
         self._set_placeholder()
 
     def _set_placeholder(self):
@@ -1063,7 +1100,8 @@ class LessonListScreen(tk.Frame):
             self.search_var.set(placeholder)
             self._suppress_filter = False
         self._placeholder_text = placeholder
-        self.search_entry.config(fg="#999999")
+        showing_placeholder = self.search_var.get() == placeholder
+        self.search_entry.config(fg="#999999" if showing_placeholder else "black")
         self.search_entry.bind("<FocusIn>", self._clear_placeholder)
         self.search_entry.bind("<FocusOut>", self._restore_placeholder)
 
@@ -1076,10 +1114,32 @@ class LessonListScreen(tk.Frame):
         if not self.search_var.get():
             self._set_placeholder()
 
+    def _clear_search(self):
+        self.search_var.set("")
+        self.search_entry.config(fg="black")
+
+    def _open_first_match(self, event=None):
+        """Enter in the search box opens the top result."""
+        query, lessons = self._visible_lessons()
+        if query and lessons:
+            self.open_lesson(lessons[0]["id"])
+
+    # ------------------------------------------------------------------
+    # showing the screen
+    # ------------------------------------------------------------------
     def on_show(self):
         self.app.refresh_data()
-        self.apply_language()
         module = self.app.current_module
+
+        # A different module starts with a clean search box and the All chip
+        if module != getattr(self, "_last_module", None):
+            self._last_module = module
+            self.filter_mode = "all"
+            self._suppress_filter = True
+            self.search_var.set("")
+            self._suppress_filter = False
+
+        self.apply_language()
         module_name = self.MODULE_DISPLAY_NAMES.get(module, "")
         self.title_label.config(text=f"{module_name} {tr(self.app, 'lessons_title_suffix')}")
 
@@ -1094,81 +1154,180 @@ class LessonListScreen(tk.Frame):
                 "title_bn": lesson["title_bn"],
                 "completed": lesson["id"] in completed,
             })
-        self.filter_lessons()
-        self.render_suggestions()
+        self._render_header()
+        self._render_list(scroll_to_next=True)
 
-    def render_suggestions(self):
-        """Shows the first 5 lessons of this module as buttons, so a beginner
-        knows where to start, and how many lessons are finished in total."""
-        lessons = getattr(self, "all_lessons", [])
+    def _next_lesson(self):
+        """First lesson of this module the user has not finished yet."""
+        for lesson in self.all_lessons:
+            if not lesson["completed"]:
+                return lesson
+        return None
+
+    def _title(self, lesson):
+        return lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
+
+    def _render_header(self):
+        """Continue button, filter chips and the 'x / y completed' counter."""
+        app = self.app
+        lessons = self.all_lessons
         total = len(lessons)
         done = sum(1 for l in lessons if l["completed"])
+
         if total and done >= total:
-            self.progress_label.config(
-                text=tr(self.app, "progress_all_done", total=num(self.app, total)))
+            self.progress_label.config(text=tr(app, "progress_all_done", total=num(app, total)))
         else:
             self.progress_label.config(
-                text=tr(self.app, "progress_text", done=num(self.app, done),
-                        total=num(self.app, total), left=num(self.app, total - done)))
+                text=tr(app, "progress_text", done=num(app, done),
+                        total=num(app, total), left=num(app, total - done)))
 
-        for widget in self.suggest_frame.winfo_children():
+        counts = {"all": total, "todo": total - done, "done": done}
+        for mode, btn in self.chip_buttons.items():
+            selected = (mode == self.filter_mode)
+            btn.config(text=tr(app, f"filter_{mode}", n=num(app, counts[mode])),
+                       bg=BTN_COLOR if selected else "#e8eaed",
+                       fg="white" if selected else "#333333",
+                       activebackground="#1f6391" if selected else "#d5d8dc",
+                       activeforeground="white" if selected else "#333333")
+
+        for widget in self.continue_frame.winfo_children():
             widget.destroy()
-        for number, lesson in enumerate(getattr(self, "all_lessons", [])[:5], start=1):
-            title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
-            mark = "✅" if lesson["completed"] else "⬜"
-            tk.Button(self.suggest_frame, text=f"{num(self.app, lesson['number'])}.   {mark}   {title}", anchor="w",
-                      justify="left", font=("Helvetica", 12), bg="#fff3e0",
-                      activebackground="#ffe0b2", relief="flat", bd=0, cursor="hand2",
-                      padx=10, pady=4,
-                      command=lambda lid=lesson["id"]: self.open_lesson(lid)
-                      ).pack(fill="x", pady=1)
+        nxt = self._next_lesson()
+        if nxt:
+            key = "continue_start" if done == 0 else "continue_btn"
+            tk.Button(self.continue_frame,
+                      text=tr(app, key, n=num(app, nxt["number"]), title=self._title(nxt)),
+                      anchor="w", justify="left", font=("Helvetica", 14, "bold"),
+                      bg="#e67e22", fg="white", activebackground="#d35400",
+                      activeforeground="white", relief="flat", bd=0, cursor="hand2",
+                      padx=16, pady=12,
+                      command=lambda lid=nxt["id"]: self.open_lesson(lid)
+                      ).pack(fill="x")
+        elif total:
+            tk.Label(self.continue_frame, text=tr(app, "continue_all_done"),
+                     font=("Helvetica", 12, "bold"), bg="#e5f8ec", fg="#1e7a3d",
+                     anchor="w", justify="left", padx=16, pady=12,
+                     wraplength=1000).pack(fill="x")
 
-    def _show_results_area(self, searching):
-        """Empty search box: only the hint. Typing: the results list appears."""
-        for widget in (self.hint_label, self.all_title, self.listbox):
-            widget.pack_forget()
-        if searching:
-            self.all_title.pack(fill="x", pady=(12, 0))
-            self.listbox.pack(fill="both", expand=True, pady=(4, 10))
-        else:
-            self.hint_label.pack(fill="x", pady=(18, 0))
+    def set_filter(self, mode):
+        self.filter_mode = mode
+        self._render_header()
+        self._render_list()
 
-    def filter_lessons(self):
-        if getattr(self, "_suppress_filter", False):
-            return
+    # ------------------------------------------------------------------
+    # the list
+    # ------------------------------------------------------------------
+    def _visible_lessons(self):
+        """Returns (query, lessons) after applying the search box and the chip."""
         raw = self.search_var.get().strip()
         placeholder = (getattr(self, "_placeholder_text", None) or "").strip()
         # The grey hint text in the box is not a search
         query = "" if raw == placeholder else raw.lower()
 
-        self.listbox.delete(0, tk.END)
-        self.lesson_ids = []
-        self._show_results_area(bool(query))
-        if not query:
-            return
-        for lesson in getattr(self, "all_lessons", []):
-            title = lesson["title_bn"] if self.app.language == "bn" else lesson["title_en"]
-            if query.isdigit():
-                # A number finds exactly that lesson, so typing 2 does not also give 12
-                if lesson["number"] != int(query):
-                    continue
-            elif query and query not in title.lower() \
-                    and query not in lesson["title_en"].lower() \
-                    and query not in lesson["title_bn"].lower():
+        result = []
+        for lesson in self.all_lessons:
+            if self.filter_mode == "todo" and lesson["completed"]:
                 continue
-            mark = "✅ " if lesson["completed"] else "⬜ "
-            self.listbox.insert(tk.END, f"{num(self.app, lesson['number'])}.  {mark}{title}")
-            self.lesson_ids.append(lesson["id"])
+            if self.filter_mode == "done" and not lesson["completed"]:
+                continue
+            if query:
+                if query.isdigit():
+                    # A number finds exactly that lesson, so typing 2 does not also give 12
+                    if lesson["number"] != int(query):
+                        continue
+                elif query not in lesson["title_en"].lower() \
+                        and query not in lesson["title_bn"].lower():
+                    continue
+            result.append(lesson)
+        return query, result
 
-        if query and not self.lesson_ids:
-            self.listbox.insert(tk.END, tr(self.app, "no_results_msg"))
-
-    def select_lesson(self, event):
-        selection = self.listbox.curselection()
-        if not selection or selection[0] >= len(self.lesson_ids):
+    def filter_lessons(self):
+        """Called on every keystroke in the search box."""
+        if getattr(self, "_suppress_filter", False):
             return
-        self.open_lesson(self.lesson_ids[selection[0]])
+        self._render_list()
 
+    def _render_list(self, scroll_to_next=False):
+        for widget in self.list_inner.winfo_children():
+            widget.destroy()
+        query, lessons = self._visible_lessons()
+        self.visible_ids = [l["id"] for l in lessons]
+        nxt = self._next_lesson()
+        self._next_row = None
+
+        if not lessons:
+            tk.Label(self.list_inner, text=tr(self.app, "no_results_msg"),
+                     font=("Helvetica", 12), bg=BG_COLOR, fg="#666666",
+                     anchor="w").pack(fill="x", padx=8, pady=14)
+        for lesson in lessons:
+            self._add_row(lesson, nxt is not None and lesson["id"] == nxt["id"])
+
+        self.list_canvas.yview_moveto(0)
+        if scroll_to_next and self._next_row is not None and not query and self.filter_mode == "all":
+            # Only scroll when the next lesson would be hidden below the fold,
+            # and keep one lesson above it for context.
+            self.update_idletasks()
+            row_y, row_h = self._next_row.winfo_y(), self._next_row.winfo_height()
+            if row_y + row_h > self.list_canvas.winfo_height():
+                total_h = max(self.list_inner.winfo_reqheight(), 1)
+                self.list_canvas.yview_moveto(max(0, row_y - row_h) / total_h)
+
+    def _add_row(self, lesson, is_next):
+        app = self.app
+        if lesson["completed"]:
+            bg, fg = self.DONE_BG, self.DONE_FG
+        elif is_next:
+            bg, fg = self.NEXT_BG, "#222222"
+        else:
+            bg, fg = self.ROW_BG, "#222222"
+
+        row = tk.Frame(self.list_inner, bg=bg, cursor="hand2", highlightthickness=2,
+                       highlightbackground=self.NEXT_BORDER if is_next else bg,
+                       highlightcolor=self.NEXT_BORDER if is_next else bg)
+        row.pack(fill="x", pady=1)
+        if is_next:
+            self._next_row = row
+
+        parts = [row]
+        number_lbl = tk.Label(row, text=f"{num(app, lesson['number'])}.", width=4, anchor="e",
+                              font=("Helvetica", 12), bg=bg, fg=fg, cursor="hand2")
+        number_lbl.pack(side="left", padx=(8, 0), pady=8)
+        mark_lbl = tk.Label(row, text="✅" if lesson["completed"] else "⬜",
+                            font=("Helvetica", 12), bg=bg, fg=fg, cursor="hand2")
+        mark_lbl.pack(side="left", padx=8)
+        title_lbl = tk.Label(row, text=self._title(lesson), anchor="w",
+                             font=("Helvetica", 12, "bold" if is_next else "normal"),
+                             bg=bg, fg=fg, cursor="hand2")
+        title_lbl.pack(side="left", fill="x", expand=True)
+        parts += [number_lbl, mark_lbl, title_lbl]
+        if is_next:
+            badge = tk.Label(row, text=tr(app, "next_badge"), font=("Helvetica", 9, "bold"),
+                             bg=self.NEXT_BORDER, fg="white", padx=8, pady=2, cursor="hand2")
+            badge.pack(side="right", padx=10)
+            parts.append(badge)
+
+        for widget in parts:
+            widget.bind("<Button-1>", lambda e, lid=lesson["id"]: self.open_lesson(lid))
+
+    def _on_wheel(self, event):
+        if not self.winfo_viewable():
+            return
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            return
+        while widget is not None and widget is not self.list_outer:
+            widget = widget.master
+        if widget is None:
+            return
+        first, last = self.list_canvas.yview()
+        if first <= 0.0 and last >= 1.0:
+            return
+        self.list_canvas.yview_scroll(int(-event.delta / 120), "units")
+
+    # ------------------------------------------------------------------
+    # navigation
+    # ------------------------------------------------------------------
     def open_lesson(self, lesson_id):
         detail_frame = self.app.frames["LessonDetailScreen"]
         detail_frame.load_lesson(lesson_id)
