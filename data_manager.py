@@ -772,6 +772,67 @@ def get_all_students_summary(data, contests):
     return summaries
 
 
+def get_student_progress_details(username):
+    """Detailed lesson, quiz and contest progress for one student (admin view)."""
+    users = _query(
+        "SELECT username, email, xp, streak, last_activity_date "
+        "FROM users WHERE username = %s", (username,))
+    if not users:
+        raise KeyError(username)
+
+    user = users[0]
+    lessons = _query(
+        "SELECT l.lesson_id, l.module_id, l.title_en, l.title_bn, "
+        "CASE WHEN ul.username IS NULL THEN 0 ELSE 1 END AS completed "
+        "FROM lesson l LEFT JOIN user_lesson ul "
+        "ON ul.lesson_id = l.lesson_id AND ul.username = %s "
+        "ORDER BY FIELD(l.module_id, 'python', 'c', 'cpp'), l.lesson_id",
+        (username,))
+
+    quizzes = _query(
+        "SELECT q.module_id, COUNT(DISTINCT q.quiz_id) AS total, "
+        "COUNT(DISTINCT CASE WHEN uq.result = 'correct' THEN q.quiz_id END) AS correct, "
+        "COUNT(DISTINCT CASE WHEN uq.result = 'incorrect' THEN q.quiz_id END) AS incorrect "
+        "FROM quiz q LEFT JOIN user_quiz uq "
+        "ON uq.quiz_id = q.quiz_id AND uq.username = %s "
+        "GROUP BY q.module_id ORDER BY FIELD(q.module_id, 'python', 'c', 'cpp')",
+        (username,))
+
+    contests = _query(
+        "SELECT c.contest_id, c.title_en, c.title_bn, c.module_id, "
+        "COUNT(DISTINCT p.problem_id) AS total, "
+        "COUNT(DISTINCT up.problem_id) AS solved "
+        "FROM contest c LEFT JOIN problem p ON p.contest_id = c.contest_id "
+        "LEFT JOIN user_problem up "
+        "ON up.problem_id = p.problem_id AND up.username = %s "
+        "GROUP BY c.contest_id, c.title_en, c.title_bn, c.module_id "
+        "ORDER BY FIELD(c.module_id, 'python', 'c', 'cpp'), c.contest_id",
+        (username,))
+
+    total_lessons = len(lessons)
+    completed_lessons = sum(int(row["completed"]) for row in lessons)
+    total_quizzes = sum(int(row["total"]) for row in quizzes)
+    correct_quizzes = sum(int(row["correct"]) for row in quizzes)
+    total_problems = sum(int(row["total"]) for row in contests)
+    solved_problems = sum(int(row["solved"]) for row in contests)
+
+    return {
+        "user": user,
+        "lessons": lessons,
+        "quizzes": quizzes,
+        "contests": contests,
+        "summary": {
+            "lessons_done": completed_lessons,
+            "lessons_total": total_lessons,
+            "quizzes_correct": correct_quizzes,
+            "quizzes_total": total_quizzes,
+            "contests_solved": solved_problems,
+            "contests_total": total_problems,
+            "lesson_percent": round(completed_lessons / total_lessons * 100, 1) if total_lessons else 0,
+        },
+    }
+
+
 _MODULE_ORDER = {"python": 0, "c": 1, "cpp": 2}
 
 

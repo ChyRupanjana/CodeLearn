@@ -249,6 +249,7 @@ TEXTS = {
     "col_contests": {"en": "Contests", "bn": "কনটেস্ট"},
     "col_certificate": {"en": "Certificate", "bn": "সার্টিফিকেট"},
     "col_actions": {"en": "Actions", "bn": "একশন"},
+    "col_view": {"en": "View", "bn": "দেখুন"},
     "cert_yes": {"en": "✅ Yes", "bn": "✅ হ্যাঁ"},
     "cert_no": {"en": "— No", "bn": "— না"},
     "edit_btn": {"en": "Edit", "bn": "এডিট"},
@@ -3115,7 +3116,7 @@ class StudentManagementScreen(tk.Frame):
             return
 
         headers = ["col_username", "col_email", "col_xp", "col_level", "col_streak",
-                   "col_lessons", "col_quizzes", "col_contests", "col_certificate", "col_actions"]
+                   "col_lessons", "col_quizzes", "col_contests", "col_certificate", "col_view", "col_actions"]
         header_style = {"font": ("Helvetica", 10, "bold"), "bg": BTN_COLOR, "fg": "white", "padx": 8, "pady": 8}
         for c, key in enumerate(headers):
             tk.Label(self.table_frame, text=tr(app, key), **header_style).grid(
@@ -3139,8 +3140,13 @@ class StudentManagementScreen(tk.Frame):
             tk.Label(self.table_frame, text=cert_text, bg=row_bg, fg=cert_fg,
                      font=("Helvetica", 10, "bold"), padx=8, pady=6).grid(row=i, column=8, sticky="nsew", padx=1, pady=1)
 
+            tk.Button(self.table_frame, text=tr(app, "col_view"), font=("Helvetica", 9, "bold"),
+                      bg="#e8f5e9", fg="#237a3b", cursor="hand2",
+                      command=lambda u=s["username"]: self.open_student_view(u)).grid(
+                          row=i, column=9, sticky="nsew", padx=2, pady=3)
+
             action_cell = tk.Frame(self.table_frame, bg=row_bg)
-            action_cell.grid(row=i, column=9, sticky="nsew", padx=1, pady=1)
+            action_cell.grid(row=i, column=10, sticky="nsew", padx=1, pady=1)
             tk.Button(action_cell, text=tr(app, "edit_btn"), font=("Helvetica", 9), bg="#eaf3fb",
                       fg=BTN_COLOR, command=lambda u=s["username"]: self.open_edit_dialog(u)).pack(side="left", padx=2, pady=4)
             tk.Button(action_cell, text=tr(app, "delete_btn"), font=("Helvetica", 9), bg="#fdecea",
@@ -3148,6 +3154,124 @@ class StudentManagementScreen(tk.Frame):
 
         self.update_idletasks()
         self.canvas.yview_moveto(scroll_pos)
+
+    def open_student_view(self, username):
+        """Open a scrollable, detailed progress report for one student."""
+        app = self.app
+        try:
+            details = dm.get_student_progress_details(username)
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            messagebox.showerror(
+                "Student Progress" if app.language == "en" else "স্টুডেন্ট প্রোগ্রেস",
+                str(exc))
+            return
+
+        bn = app.language == "bn"
+        user = details["user"]
+        summary = details["summary"]
+        title = f"{username} | " + ("ব্যক্তিগত অগ্রগতি" if bn else "Individual Progress")
+
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.geometry("760x680")
+        dialog.minsize(620, 500)
+        dialog.configure(bg="#f5f6fa")
+        dialog.transient(self.winfo_toplevel())
+
+        top = tk.Frame(dialog, bg="white", padx=18, pady=14)
+        top.pack(fill="x", padx=14, pady=(14, 8))
+        tk.Label(top, text=username, font=("Helvetica", 19, "bold"),
+                 bg="white", fg=ACCENT_COLOR).pack(anchor="w")
+        email = user.get("email") or ("নেই" if bn else "Not provided")
+        last_activity = user.get("last_activity_date")
+        if last_activity:
+            last_activity = str(last_activity)
+        else:
+            last_activity = "কোনো activity নেই" if bn else "No activity yet"
+        meta = (
+            f"ইমেইল: {email}   |   XP: {user['xp']}   |   Level: {dm.get_level(user['xp'])}   |   Streak: {user['streak']}\n"
+            f"সর্বশেষ activity: {last_activity}"
+            if bn else
+            f"Email: {email}   |   XP: {user['xp']}   |   Level: {dm.get_level(user['xp'])}   |   Streak: {user['streak']}\n"
+            f"Last activity: {last_activity}"
+        )
+        tk.Label(top, text=meta, font=("Helvetica", 10), bg="white",
+                 fg="#555", justify="left", anchor="w").pack(fill="x", pady=(6, 0))
+
+        outer = tk.Frame(dialog, bg="#f5f6fa")
+        outer.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        canvas = tk.Canvas(outer, bg="#f5f6fa", highlightthickness=0)
+        scrollbar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        content = tk.Frame(canvas, bg="#f5f6fa")
+        content.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=content, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        def section(text):
+            tk.Label(content, text=text, font=("Helvetica", 13, "bold"),
+                     bg="#f5f6fa", fg=ACCENT_COLOR, anchor="w").pack(fill="x", pady=(12, 5))
+
+        def line(text, color="#444", bold=False):
+            tk.Label(content, text=text, font=("Helvetica", 10, "bold" if bold else "normal"),
+                     bg="white", fg=color, anchor="w", justify="left",
+                     padx=12, pady=7, wraplength=680).pack(fill="x", pady=1)
+
+        section("সারসংক্ষেপ" if bn else "Progress Summary")
+        line(
+            f"লেসন: {summary['lessons_done']}/{summary['lessons_total']}   |   "
+            f"কুইজ সঠিক: {summary['quizzes_correct']}/{summary['quizzes_total']}   |   "
+            f"কনটেস্ট: {summary['contests_solved']}/{summary['contests_total']}   |   "
+            f"লেসন সম্পন্ন: {summary['lesson_percent']}%"
+            if bn else
+            f"Lessons: {summary['lessons_done']}/{summary['lessons_total']}   |   "
+            f"Correct quizzes: {summary['quizzes_correct']}/{summary['quizzes_total']}   |   "
+            f"Contest problems: {summary['contests_solved']}/{summary['contests_total']}   |   "
+            f"Lesson completion: {summary['lesson_percent']}%",
+            color="#237a3b", bold=True)
+
+        section("লেসন অনুযায়ী অগ্রগতি" if bn else "Lesson Progress")
+        module_names = {"python": "Python", "c": "C", "cpp": "C++"}
+        lessons_by_module = {}
+        for item in details["lessons"]:
+            lessons_by_module.setdefault(item["module_id"], []).append(item)
+        if not details["lessons"]:
+            line("কোনো লেসন নেই।" if bn else "No lessons available.")
+        for module, items in lessons_by_module.items():
+            done = sum(int(x["completed"]) for x in items)
+            section(f"{module_names.get(module, module)}: {done}/{len(items)}")
+            for item in items:
+                status = ("সম্পন্ন" if bn else "Completed") if item["completed"] else ("বাকি" if bn else "Pending")
+                title_text = item["title_bn"] if bn and item.get("title_bn") else item["title_en"]
+                color = "#237a3b" if item["completed"] else "#777"
+                line(f"{'✓' if item['completed'] else '○'}  {title_text}  ·  {status}", color=color)
+
+        section("কুইজের অগ্রগতি" if bn else "Quiz Progress")
+        if not details["quizzes"]:
+            line("কোনো কুইজ নেই।" if bn else "No quizzes available.")
+        for item in details["quizzes"]:
+            module = module_names.get(item["module_id"], item["module_id"])
+            label = (
+                f"{module}: সঠিক {item['correct']}/{item['total']}  |  ভুল {item['incorrect']}"
+                if bn else
+                f"{module}: Correct {item['correct']}/{item['total']}  |  Incorrect {item['incorrect']}"
+            )
+            line(label)
+
+        section("কনটেস্টের অগ্রগতি" if bn else "Contest Progress")
+        if not details["contests"]:
+            line("কোনো কনটেস্ট নেই।" if bn else "No contests available.")
+        for item in details["contests"]:
+            contest_title = item["title_bn"] if bn and item.get("title_bn") else item["title_en"]
+            line(f"{contest_title}: {item['solved']}/{item['total']} " +
+                 ("সমাধান" if bn else "solved"))
+
+        tk.Button(dialog, text="বন্ধ করুন" if bn else "Close",
+                  command=dialog.destroy, bg=BTN_COLOR, fg="white",
+                  font=("Helvetica", 10, "bold"), padx=18, pady=6).pack(pady=(0, 12))
 
     def delete_student(self, username):
         app = self.app
