@@ -27,6 +27,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox
 import threading
+import time as _time
 
 import data_manager as dm
 import code_runner
@@ -263,6 +264,14 @@ TEXTS = {
     "confirm_reset_title": {"en": "Reset Progress", "bn": "প্রোগ্রেস রিসেট"},
     "confirm_reset_msg": {"en": "This clears all lessons, quizzes, and contest progress for '{username}' (XP resets to 0). Continue?",
                            "bn": "এতে '{username}' এর সব লেসন, কুইজ, আর কনটেস্ট প্রোগ্রেস মুছে যাবে (এক্সপি ০ হয়ে যাবে)। এগিয়ে যাবে?"},
+    "view_table_btn": {"en": "📋 Table", "bn": "📋 টেবিল"},
+    "view_students_btn": {"en": "📊 Student progress", "bn": "📊 স্টুডেন্টদের অগ্রগতি"},
+    "view_lessons_btn": {"en": "📚 Lesson completion", "bn": "📚 পাঠ সম্পন্নের হার"},
+    "refresh_btn": {"en": "🔄 Refresh", "bn": "🔄 রিফ্রেশ"},
+    "updated_at": {"en": "Updated {time}  ·  auto-refreshes every 10 s",
+                    "bn": "হালনাগাদ: {time}  ·  প্রতি ১০ সেকেন্ডে নিজে থেকে রিফ্রেশ হয়"},
+    "refresh_error": {"en": "Refresh failed. Check the MySQL connection.",
+                      "bn": "রিফ্রেশ করা যায়নি। MySQL connection পরীক্ষা করুন।"},
     "no_students_msg": {"en": "No students have registered yet.", "bn": "এখনো কোনো স্টুডেন্ট রেজিস্টার করেনি।"},
     "invalid_xp_msg": {"en": "Please enter a valid non-negative number for XP.",
                         "bn": "এক্সপির জন্য একটা সঠিক অ-ঋণাত্মক সংখ্যা দাও।"},
@@ -2896,13 +2905,21 @@ class AdminLoginScreen(tk.Frame):
 
 
 class StudentManagementScreen(tk.Frame):
-    """Admin-only panel: a scrollable table of every registered student's
-    progress (lessons, quizzes, contests, XP, certificate eligibility) with
-    per-row Edit (change XP / reset progress) and Delete actions."""
+    """Admin-only panel with three pages for the registered students:
+    Table (lessons, quizzes, contests, XP, certificate, Edit/Delete),
+    Student progress (a bar chart per student) and Lesson completion
+    (how many students finished each lesson).
+    The page refreshes itself every few seconds while it is on screen, and
+    there is a Refresh button for an instant update."""
+
+    AUTO_REFRESH_MS = 10000
 
     def __init__(self, parent, app):
         super().__init__(parent, bg=BG_COLOR)
         self.app = app
+        self.view = "table"            # "table", "students" or "lessons"
+        self._last_snapshot = None     # what is on screen now, to skip needless redraws
+        self._after_id = None
 
         top = tk.Frame(self, bg=BG_COLOR)
         top.pack(fill="x", pady=15, padx=20)
@@ -2920,11 +2937,27 @@ class StudentManagementScreen(tk.Frame):
                                           command=lambda: app.show_frame("AddContentScreen"))
         self.add_content_btn.pack(side="right", padx=8)
 
-        table_outer = tk.Frame(self, bg=BG_COLOR)
-        table_outer.pack(fill="both", expand=True, padx=20, pady=(0, 15))
+        # Second row: Table / Charts switch on the left, refresh on the right
+        bar = tk.Frame(self, bg=BG_COLOR)
+        bar.pack(fill="x", padx=20, pady=(0, 8))
+        self.view_buttons = {}
+        for mode in ("table", "students", "lessons"):
+            btn = tk.Button(bar, font=("Helvetica", 10, "bold"), relief="flat", bd=0,
+                            cursor="hand2", padx=14, pady=5,
+                            command=lambda m=mode: self.set_view(m))
+            btn.pack(side="left", padx=(0, 6))
+            self.view_buttons[mode] = btn
+        self.refresh_btn = tk.Button(bar, font=("Helvetica", 10, "bold"), bg="#e8eaed", fg="#333333",
+                                      relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
+                                      command=lambda: self._refresh(force=True))
+        self.refresh_btn.pack(side="right")
+        self.updated_label = tk.Label(bar, font=("Helvetica", 10), bg=BG_COLOR, fg="#7f8c8d")
+        self.updated_label.pack(side="right", padx=10)
 
-        self.canvas = tk.Canvas(table_outer, bg=BG_COLOR, highlightthickness=0)
-        scrollbar = tk.Scrollbar(table_outer, orient="vertical", command=self.canvas.yview)
+        # Table view
+        self.table_outer = tk.Frame(self, bg=BG_COLOR)
+        self.canvas = tk.Canvas(self.table_outer, bg=BG_COLOR, highlightthickness=0)
+        scrollbar = tk.Scrollbar(self.table_outer, orient="vertical", command=self.canvas.yview)
         self.table_frame = tk.Frame(self.canvas, bg=BG_COLOR)
         self.table_frame.bind("<Configure>",
                                lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
@@ -2933,26 +2966,149 @@ class StudentManagementScreen(tk.Frame):
         self.canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
+        # Charts view (only one of the two is packed at a time)
+        self.charts_outer = tk.Frame(self, bg=BG_COLOR)
+
         self.empty_label = tk.Label(self, font=("Helvetica", 12), bg=BG_COLOR, fg="#999")
 
         self.apply_language()
 
     def apply_language(self):
-        self.back_btn.config(text=tr(self.app, "admin_logout_btn"))
-        self.title_label.config(text=tr(self.app, "student_mgmt_title"))
-        self.plagiarism_btn.config(text=tr(self.app, "plagiarism_check_btn"))
-        self.add_content_btn.config(text=tr(self.app, "add_content_btn"))
-
-    def on_show(self):
         app = self.app
-        app.refresh_data()
+        self.back_btn.config(text=tr(app, "admin_logout_btn"))
+        self.title_label.config(text=tr(app, "student_mgmt_title"))
+        self.plagiarism_btn.config(text=tr(app, "plagiarism_check_btn"))
+        self.add_content_btn.config(text=tr(app, "add_content_btn"))
+        self.refresh_btn.config(text=tr(app, "refresh_btn"))
+        self._style_view_buttons()
+
+    def _style_view_buttons(self):
+        app = self.app
+        labels = {"table": tr(app, "view_table_btn"), "students": tr(app, "view_students_btn"),
+                  "lessons": tr(app, "view_lessons_btn")}
+        for mode, btn in self.view_buttons.items():
+            selected = (mode == self.view)
+            btn.config(text=labels[mode],
+                       bg=BTN_COLOR if selected else "#e8eaed",
+                       fg="white" if selected else "#333333",
+                       activebackground="#1f6391" if selected else "#d5d8dc",
+                       activeforeground="white" if selected else "#333333")
+
+    def _show_view_container(self):
+        self.table_outer.pack_forget()
+        self.charts_outer.pack_forget()
+        box = self.table_outer if self.view == "table" else self.charts_outer
+        box.pack(fill="both", expand=True, padx=20, pady=(0, 15))
+
+    def set_view(self, mode):
+        self.view = mode
+        self._style_view_buttons()
+        self._show_view_container()
+        self._refresh(force=True)
+
+    # ------------------------------------------------------------------
+    # refreshing
+    # ------------------------------------------------------------------
+    def on_show(self):
+        # Admin summaries are read directly from MySQL; app.data is a legacy
+        # empty-dict API and does not need reloading here.
         self.apply_language()
+        self._show_view_container()
+        self._refresh(force=True)
+        self._schedule_auto_refresh()
+
+    def _schedule_auto_refresh(self):
+        if not self.winfo_exists():
+            return
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+        self._after_id = self.after(self.AUTO_REFRESH_MS, self._auto_tick)
+
+    def _is_on_top(self):
+        """Tkinter returns child widgets in stacking order, bottom to top."""
+        try:
+            siblings = self.master.winfo_children()
+            return bool(siblings) and siblings[-1] is self
+        except tk.TclError:
+            return False
+
+    def _auto_tick(self):
+        self._after_id = None
+        try:
+            if not self.winfo_exists() or not self._is_on_top():
+                # Stop polling while another screen is visible. on_show()
+                # schedules a fresh callback when this screen is opened again.
+                return
+
+            # Do not rebuild the page while an edit dialog owns the grab.
+            if self.grab_current() is None:
+                self._refresh()
+        except tk.TclError:
+            return
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+        try:
+            if self.winfo_exists() and self._is_on_top():
+                self._after_id = self.after(self.AUTO_REFRESH_MS, self._auto_tick)
+        except tk.TclError:
+            self._after_id = None
+
+    def _refresh(self, force=False):
+        """Reads live progress from MySQL and redraws only changed content."""
+        app = self.app
+        try:
+            students = dm.get_all_students_summary(app.data, app.contests)
+            lesson_counts = dm.get_lesson_completion_counts() if self.view == "lessons" else None
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self.updated_label.config(text=tr(app, "refresh_error"))
+            except tk.TclError:
+                pass
+            return False
+
+        self.updated_label.config(text=tr(app, "updated_at",
+                                          time=num(app, _time.strftime("%H:%M:%S"))))
+        snapshot = (self.view, students, lesson_counts)
+        if not force and snapshot == self._last_snapshot:
+            return True
+
+        self._last_snapshot = snapshot
+        if self.view == "table":
+            self._render_table(students)
+        else:
+            self._render_charts(students, lesson_counts)
+        return True
+
+    def _render_charts(self, students, lesson_counts):
+        for widget in self.charts_outer.winfo_children():
+            widget.destroy()
+        self.empty_label.pack_forget()
+        if not students:
+            self.empty_label.config(text=tr(self.app, "no_students_msg"))
+            self.empty_label.pack(pady=30)
+            return
+        if self.view == "students":
+            chart_widget = progress_chart.build_student_progress_chart(self.charts_outer, students)
+        else:
+            chart_widget = progress_chart.build_lesson_completion_chart(
+                self.charts_outer, students, lesson_counts)
+        chart_widget.pack(fill="both", expand=True)
+
+    def _render_table(self, students):
+        app = self.app
+        scroll_pos = self.canvas.yview()[0]     # keep the admin's place in the table
 
         for widget in self.table_frame.winfo_children():
             widget.destroy()
         self.empty_label.pack_forget()
 
-        students = dm.get_all_students_summary(app.data, app.contests)
         if not students:
             self.empty_label.config(text=tr(app, "no_students_msg"))
             self.empty_label.pack(pady=30)
@@ -2989,6 +3145,9 @@ class StudentManagementScreen(tk.Frame):
                       fg=BTN_COLOR, command=lambda u=s["username"]: self.open_edit_dialog(u)).pack(side="left", padx=2, pady=4)
             tk.Button(action_cell, text=tr(app, "delete_btn"), font=("Helvetica", 9), bg="#fdecea",
                       fg="#c0392b", command=lambda u=s["username"]: self.delete_student(u)).pack(side="left", padx=2, pady=4)
+
+        self.update_idletasks()
+        self.canvas.yview_moveto(scroll_pos)
 
     def delete_student(self, username):
         app = self.app

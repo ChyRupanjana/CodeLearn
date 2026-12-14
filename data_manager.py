@@ -738,7 +738,9 @@ def get_all_students_summary(data, contests):
     """One summary dict per registered user."""
     total_lessons = _query("SELECT COUNT(*) AS c FROM lesson")[0]["c"]
     total_quizzes = _query("SELECT COUNT(*) AS c FROM quiz")[0]["c"]
-    total_contest_problems = sum(len(c["problems"]) for c in contests)
+    # Read this total from MySQL so newly added contest problems appear
+    # without depending on a cached contest list.
+    total_contest_problems = _query("SELECT COUNT(*) AS c FROM problem")[0]["c"]
 
     lessons_by_user = {r["username"]: r["c"] for r in _query(
         "SELECT username, COUNT(*) AS c FROM user_lesson GROUP BY username")}
@@ -768,6 +770,36 @@ def get_all_students_summary(data, contests):
 
     summaries.sort(key=lambda s: s["username"].lower())
     return summaries
+
+
+_MODULE_ORDER = {"python": 0, "c": 1, "cpp": 2}
+
+
+def _number_lesson_counts(rows):
+    """Pure helper (no database): puts lessons in module order and numbers them
+    inside their module (1, 2, 3 ...), the same way the lesson list does."""
+    rows = sorted(rows, key=lambda r: (_MODULE_ORDER.get(r["module_id"], 99), r["lesson_id"]))
+    counters = {}
+    result = []
+    for r in rows:
+        counters[r["module_id"]] = counters.get(r["module_id"], 0) + 1
+        result.append({
+            "lesson_id": r["lesson_id"],
+            "module": r["module_id"],
+            "number": counters[r["module_id"]],
+            "title": r["title_en"],
+            "done": int(r["done"]),
+        })
+    return result
+
+
+def get_lesson_completion_counts():
+    """For the admin charts: every lesson with how many students finished it."""
+    rows = _query(
+        "SELECT l.lesson_id, l.module_id, l.title_en, COUNT(DISTINCT ul.username) AS done "
+        "FROM lesson l LEFT JOIN user_lesson ul ON ul.lesson_id = l.lesson_id "
+        "GROUP BY l.lesson_id, l.module_id, l.title_en")
+    return _number_lesson_counts(rows)
 
 
 _PROGRESS_TABLES = ["submission", "user_problem", "user_contest", "user_quiz",
