@@ -345,6 +345,68 @@ def get_progress_percent(data, username):
 
 
 # ---------------------------------------------------------------------------
+# Community standings (shown on the My Progress page so a learner can see
+# how they compare with everyone else). Only username, XP, level, streak and
+# lesson counts are used. Emails are never exposed here.
+# ---------------------------------------------------------------------------
+
+def _build_standings(rows, username, total_lessons, top_n=5):
+    """Pure ranking logic with no database access, so it is easy to test.
+    rows: list of dicts with username, xp, streak, lessons_done.
+    Returns None if the user is not in rows."""
+    if not rows:
+        return None
+    ordered = sorted(rows, key=lambda r: (-r["xp"], -r["lessons_done"], r["username"].lower()))
+    for r in ordered:
+        # Same XP means same rank (1, 2, 2, 4 style).
+        r["rank"] = 1 + sum(1 for o in ordered if o["xp"] > r["xp"])
+        r["level"] = get_level(r["xp"])
+
+    me = next((r for r in ordered if r["username"] == username), None)
+    if me is None:
+        return None
+
+    total = len(ordered)
+    idx = ordered.index(me)
+
+    # The nearest learner who is ahead of this user, used for the nudge message.
+    next_above = None
+    for r in reversed(ordered[:idx]):
+        if r["xp"] > me["xp"]:
+            next_above = r
+            break
+
+    avg_lessons = sum(r["lessons_done"] for r in ordered) / total
+    return {
+        "total_users": total,
+        "rank": me["rank"],
+        "top_percent": max(1, -(-me["rank"] * 100 // total)),   # ceil without math
+        "me": me,
+        "top": ordered[:top_n],
+        "next_above": next_above,
+        "xp_to_pass": (next_above["xp"] - me["xp"] + 1) if next_above else 0,
+        "avg_xp": round(sum(r["xp"] for r in ordered) / total),
+        "avg_streak": round(sum(r["streak"] for r in ordered) / total, 1),
+        "avg_lessons_pct": round(avg_lessons / total_lessons * 100, 1) if total_lessons else 0,
+        "my_lessons_pct": round(me["lessons_done"] / total_lessons * 100, 1) if total_lessons else 0,
+    }
+
+
+def get_community_standings(username, top_n=5):
+    """Rank, top learners and class averages for the My Progress page."""
+    total_lessons = _query("SELECT COUNT(*) AS c FROM lesson")[0]["c"]
+    lessons_by_user = {r["username"]: r["c"] for r in _query(
+        "SELECT username, COUNT(*) AS c FROM user_lesson GROUP BY username")}
+    rows = [{
+        "username": u["username"],
+        "xp": u["xp"],
+        "streak": u["streak"],
+        "lessons_done": lessons_by_user.get(u["username"], 0),
+    } for u in _query("SELECT username, xp, streak FROM users")]
+    return _build_standings(rows, username, total_lessons, top_n)
+
+
+# ---------------------------------------------------------------------------
 # Contest support. Contests, problems and test cases live in the contest,
 # problem and test_case tables. Solved problems are tracked per user in
 # user_problem.

@@ -142,6 +142,22 @@ TEXTS = {
     "progress_title": {"en": "My Progress", "bn": "অগ্রগতি"},
     "lessons_completed_label": {"en": "Lessons completed", "bn": "পাঠ সম্পন্ন হয়েছে"},
 
+    # ProgressScreen: community panel
+    "community_title": {"en": "Community", "bn": "কমিউনিটি"},
+    "community_rank": {"en": "You are #{rank} of {total} learners",
+                        "bn": "{total} জন শিক্ষার্থীর মধ্যে তুমি {rank} নম্বরে"},
+    "community_top_pct": {"en": "Top {pct}%", "bn": "সেরা {pct}%"},
+    "community_first": {"en": "You are in first place right now. Keep going to stay ahead!",
+                         "bn": "এই মুহূর্তে তুমি এক নম্বরে! এগিয়ে থাকতে চালিয়ে যাও।"},
+    "community_gap": {"en": "Only {gap} XP to pass {name}.",
+                       "bn": "{name}-কে ছাড়িয়ে যেতে আর মাত্র {gap} এক্সপি দরকার।"},
+    "community_alone": {"en": "You are the first learner here. Invite friends and start the race!",
+                         "bn": "তুমিই প্রথম শিক্ষার্থী। বন্ধুদের ডেকে আনো, একসাথে প্রতিযোগিতা শুরু করো!"},
+    "community_top_learners": {"en": "Top learners", "bn": "সেরা শিক্ষার্থীরা"},
+    "community_vs_avg": {"en": "You vs average learner", "bn": "তুমি বনাম গড় শিক্ষার্থী"},
+    "community_you": {"en": "you", "bn": "তুমি"},
+    "community_avg": {"en": "avg", "bn": "গড়"},
+
     # CertificateScreen
     "certificate_title": {"en": "Certificate", "bn": "সার্টিফিকেট"},
     "cert_congrats_msg": {"en": "🎉 Congratulations! You've completed all lessons. Click below to generate your certificate.",
@@ -1508,6 +1524,11 @@ class ProgressScreen(tk.Frame):
         self.stats_label = tk.Label(self, font=("Helvetica", 13), bg=BG_COLOR, fg="#333")
         self.stats_label.pack(pady=10)
 
+        # Packed before the chart so it keeps its space at the bottom and the
+        # chart takes whatever room is left.
+        self.community = tk.Frame(self, bg=BG_COLOR)
+        self.community.pack(side="bottom", fill="x", padx=20, pady=(0, 15))
+
         self.chart_container = tk.Frame(self, bg=BG_COLOR)
         self.chart_container.pack(fill="both", expand=True, padx=20, pady=10)
 
@@ -1517,6 +1538,101 @@ class ProgressScreen(tk.Frame):
         app = self.app
         self.back_btn.config(text=tr(app, "back_btn"))
         self.title_label.config(text=tr(app, "progress_title"))
+
+    def _render_community(self):
+        """Rank card, top learners and a you-vs-average comparison.
+        A failure here must never break the rest of the progress page."""
+        app = self.app
+        for w in self.community.winfo_children():
+            w.destroy()
+        try:
+            info = dm.get_community_standings(app.current_user)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return
+        if not info:
+            return
+
+        me = info["me"]
+        card = tk.Frame(self.community, bg="white",
+                        highlightbackground="#dcdde1", highlightthickness=1)
+        card.pack(fill="x")
+        for col in range(3):
+            card.columnconfigure(col, weight=1, uniform="community")
+
+        # ---- left: rank headline and the nudge message ----
+        left = tk.Frame(card, bg="white")
+        left.grid(row=0, column=0, sticky="nsew", padx=15, pady=10)
+        tk.Label(left, text=tr(app, "community_title"), font=("Helvetica", 11, "bold"),
+                 bg="white", fg="#7f8c8d").pack(anchor="w")
+        tk.Label(left, text=tr(app, "community_rank",
+                               rank=num(app, info["rank"]), total=num(app, info["total_users"])),
+                 font=("Helvetica", 14, "bold"), bg="white", fg=BTN_COLOR,
+                 wraplength=300, justify="left").pack(anchor="w", pady=(4, 0))
+        if info["total_users"] > 1:
+            tk.Label(left, text=tr(app, "community_top_pct", pct=num(app, info["top_percent"])),
+                     font=("Helvetica", 11), bg="white", fg="#27ae60").pack(anchor="w")
+
+        if info["total_users"] == 1:
+            nudge = tr(app, "community_alone")
+        elif info["next_above"] is None:
+            nudge = tr(app, "community_first")
+        else:
+            nudge = tr(app, "community_gap", gap=num(app, info["xp_to_pass"]),
+                       name=info["next_above"]["username"])
+        tk.Label(left, text=nudge, font=("Helvetica", 11), bg="white", fg="#555",
+                 wraplength=300, justify="left").pack(anchor="w", pady=(8, 0))
+
+        # ---- middle: top learners (you are always shown, even outside the top 5) ----
+        mid = tk.Frame(card, bg="white")
+        mid.grid(row=0, column=1, sticky="nsew", padx=15, pady=10)
+        tk.Label(mid, text=tr(app, "community_top_learners"), font=("Helvetica", 11, "bold"),
+                 bg="white", fg="#7f8c8d").pack(anchor="w")
+
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        shown = list(info["top"])
+        if not any(r["username"] == me["username"] for r in shown):
+            shown.append(None)      # "..." separator
+            shown.append(me)
+        for r in shown:
+            if r is None:
+                tk.Label(mid, text="⋮", font=("Helvetica", 10), bg="white",
+                         fg="#aaa").pack(anchor="w", padx=6)
+                continue
+            is_me = r["username"] == me["username"]
+            row_bg = "#eaf3fb" if is_me else "white"
+            row = tk.Frame(mid, bg=row_bg)
+            row.pack(fill="x", pady=1)
+            badge = medals.get(r["rank"], f"#{num(app, r['rank'])}")
+            tk.Label(row, text=badge, width=4, anchor="w", font=("Helvetica", 10),
+                     bg=row_bg, fg="#333").pack(side="left")
+            name = r["username"] if len(r["username"]) <= 16 else r["username"][:15] + "…"
+            if is_me:
+                name += f" ({tr(app, 'community_you')})"
+            tk.Label(row, text=name, anchor="w", font=("Helvetica", 10, "bold" if is_me else "normal"),
+                     bg=row_bg, fg="#333").pack(side="left")
+            tk.Label(row, text=f"{num(app, r['xp'])} {tr(app, 'xp_label')}",
+                     font=("Helvetica", 10), bg=row_bg, fg="#555").pack(side="right", padx=4)
+
+        # ---- right: you vs the average learner ----
+        right = tk.Frame(card, bg="white")
+        right.grid(row=0, column=2, sticky="nsew", padx=15, pady=10)
+        tk.Label(right, text=tr(app, "community_vs_avg"), font=("Helvetica", 11, "bold"),
+                 bg="white", fg="#7f8c8d").pack(anchor="w")
+
+        comparisons = [
+            (tr(app, "xp_label"), me["xp"], info["avg_xp"], ""),
+            (tr(app, "lessons_completed_label"), info["my_lessons_pct"], info["avg_lessons_pct"], "%"),
+            (tr(app, "streak_label"), me["streak"], info["avg_streak"], ""),
+        ]
+        for label, mine, avg, suffix in comparisons:
+            ahead = mine >= avg
+            arrow, color = ("▲", "#27ae60") if ahead else ("▼", "#e67e22")
+            tk.Label(right, text=f"{arrow} {label}: {num(app, mine)}{suffix}  "
+                                 f"({tr(app, 'community_avg')} {num(app, avg)}{suffix})",
+                     font=("Helvetica", 10), bg="white", fg=color,
+                     anchor="w", justify="left").pack(anchor="w", pady=2)
 
     def on_show(self):
         self.app.refresh_data()
@@ -1542,6 +1658,8 @@ class ProgressScreen(tk.Frame):
 
         chart_widget = progress_chart.build_progress_chart(self.chart_container, data, user)
         chart_widget.pack(fill="both", expand=True)
+
+        self._render_community()
 
 
 class CertificateScreen(tk.Frame):
